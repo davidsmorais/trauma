@@ -3,6 +3,10 @@
 # To remove it, delete that folder, ~/.local/bin/trauma and the .desktop file named below.
 # Your meetings and models are in ~/.local/share/trauma.
 set -eu
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    echo "Run install.sh without sudo. It installs into your own home folder." >&2
+    exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 [ -x "$here/trauma" ] || here=$here/dist
 [ -x "$here/trauma" ] || { echo "Build it first, with ./build.sh" >&2; exit 1; }

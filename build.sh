@@ -5,9 +5,20 @@
 # Blood only accepts the headers of wgpu-native from /usr/local, so the first run asks for sudo to
 # put them there.
 set -eu
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    echo "Run ./build.sh without sudo. It asks for your password itself if it needs it." >&2
+    exit 1
+fi
 cd "$(dirname "$0")"
 root=$PWD
 deps=$root/.deps
+for d in "$deps" dist; do
+    [ ! -e "$d" ] || [ -w "$d" ] || {
+        echo "You cannot write to $d, probably after a run with sudo. Fix it with:" >&2
+        echo "  sudo chown -R $(id -un) .deps dist" >&2
+        exit 1
+    }
+done
 mkdir -p "$deps/get" dist/lib dist/llama
 
 fetch() { # url sha256 file
@@ -36,6 +47,8 @@ clang=${CLANG:-$(command -v clang-19 || command -v clang)}
 # The name must end in "clang" for Blood to recognise it.
 cat > "$deps/trauma-clang" <<EOF
 #!/bin/sh
+# Blood probes with -v, where linker flags make Clang try to link nothing and fail.
+[ "\$1" != -v ] || exec "$clang" "\$@"
 exec "$clang" -DUI_LINUX_HAS_WGPU=1 -I"$deps/sherpa/include" -L"$deps/sherpa/lib" '-Wl,-rpath,\$ORIGIN/lib' "\$@"
 EOF
 chmod +x "$deps/trauma-clang"
