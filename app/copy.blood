@@ -1,0 +1,59 @@
+namespace trauma.app
+
+// Every joke lives here. Three things stay plain on purpose: what went wrong, what gets deleted
+// for good, and what happens to other people's voices.
+
+pub const TAGLINE: str = "Meetings leave marks. We keep the records."
+pub const RECORD: str = "Open a vein"
+pub const RECORD_HINT: str = "Records your microphone and everything your computer plays. Tell people first: it's polite, and often the law."
+pub const STOP: str = "Stop the bleeding"
+pub const EMPTY_TITLE: str = "No casualties yet"
+pub const EMPTY_TEXT: str = "Every meeting you survive gets a drawer in here."
+pub const NO_SPEECH: str = "Not a word. Either nobody spoke or this was the perfect meeting."
+pub const SAVED: str = "Stitched up. The note is in its grave."
+pub const DELETE_ASK: str = "This deletes the recording and transcript for good. The Markdown note stays where it is."
+
+/// What a stage of the engine is called in the window.
+pub fn stage(raw: str) -> str {
+    match raw {
+        "Queued" => "In the waiting room"
+        "Finding voices" => "Checking for signs of life"
+        "Telling voices apart" => "Typing the blood: who said what"
+        "Loading the speech model" => "Scrubbing in"
+        "Transcribing" => "Autopsy in progress"
+        "Loading the summary model" => "Waking the pathologist"
+        "Writing the summary" => "Determining the cause of death"
+        "Downloading" => "Harvesting"
+        "Checking" => "Checking the blood type"
+        "Unpacking" => "Unpacking the cooler"
+        _ => raw.clone()
+    }
+}
+
+/// A line for the recording screen. It changes with the length of the meeting.
+pub fn bedside(seconds: u64) -> str {
+    let m = seconds / 60
+    if m < 1 { "First cut. You'll feel a slight sting." }
+    else if m < 15 { "Pulse is steady. Keep talking." }
+    else if m < 30 { "Losing blood at a normal rate for a meeting." }
+    else if m < 60 { "This could have been an email. It's evidence now." }
+    else if m < 120 { "Over an hour. Someone fetch a transfusion." }
+    else { "Legally, this is a hostage situation." }
+}
+
+/// What a finished meeting's length says about it.
+pub fn verdict(seconds: u64) -> str {
+    let m = seconds / 60
+    if m < 5 { "Paper cut" }
+    else if m < 20 { "Flesh wound" }
+    else if m < 45 { "Needed stitches" }
+    else if m < 90 { "Major surgery" }
+    else { "Massacre" }
+}
+
+pub const STILL_ALIVE: str = "Still beating"
+
+pub fn bodies(n: u64) -> str { if n == 1 { "One meeting in the morgue. It won't be the last." } else { "$n meetings in the morgue. You outlived them all." } }
+
+/// How big a stain a meeting leaves, from 0 to 1 at an hour and a half.
+pub fn harm(seconds: u64) -> f32 { (std.num.min(seconds, 5400).to_f32() / 5400.0).sqrt() }

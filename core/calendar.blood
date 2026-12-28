@@ -1,0 +1,185 @@
+namespace trauma
+
+@derive(std.Eq)
+pub struct Event {
+    pub title: str
+    /// Local start, in minutes from midnight. All-day events are left out.
+    pub minute: u64
+    pub people: Vec<str>
+}
+
+/// The events of an .ics file on the local day of `day`, earliest first. Daily and weekly repeats
+/// count on every matching day until they end; monthly and yearly ones only on their first day.
+pub fn events_on(ics: str, day: std.time.Date, offset: i64) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let today = std.time.days_from_civil(day)
+    let inside = false
+    let title = ""
+    let start: Option<(i64, u64)> = .None
+    let rule = ""
+    let skipped = ""
+    let cancelled = false
+    let people: Vec<str> = []
+    for line in unfold(ics) {
+        let upper = line.trim()
+        if upper == "BEGIN:VEVENT" {
+            inside = true
+            title = ""
+            start = .None
+            rule = ""
+            skipped = ""
+            cancelled = false
+            people = []
+        } else if upper == "END:VEVENT" {
+            if inside && !cancelled && start is .Some(s) {
+                if happens(s.0, today, rule, skipped, day) {
+                    out.push(Event { title: title.clone(), minute: s.1, people: people.clone() })
+                }
+            }
+            inside = false
+        } else if inside {
+            let colon = value_at(line)
+            if colon >= line.len() { continue }
+            let head = line[0..colon].clone()
+            let value = line[colon + 1..line.len()].clone()
+            let key = head.split(";")[0].clone()
+            if key == "SUMMARY" { title = unescape(value) }
+            else if key == "DTSTART" { start = parse_start(value, offset) }
+            else if key == "RRULE" { rule = value.clone() }
+            else if key == "EXDATE" { skipped.push(value); skipped.push(",") }
+            else if key == "STATUS" && value.trim() == "CANCELLED" { cancelled = true }
+            else if key == "ATTENDEE" || key == "ORGANIZER" {
+                // Rooms are attendees too.
+                if head.contains("CUTYPE=ROOM") || head.contains("CUTYPE=RESOURCE") { continue }
+                let who = person(head, value)
+                if !who.is_empty() && !people.contains(who) { people.push(move who) }
+            }
+        }
+    }
+    out.sort_by { a, b => a.minute.cmp(b.minute) }
+    out
+}
+
+/// Long lines continue on the next one after a space or a tab.
+priv fn unfold(ics: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in ics.lines() {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+        if (line.starts_with(" ") || line.starts_with("\t")) && out.len() > 0 {
+            let n = out.len() - 1
+            out[n].push(line[1..line.len()])
+        } else {
+            out.push(move line)
+        }
+    }
+    out
+}
+
+/// The colon that ends the name, not one inside quotes.
+priv fn value_at(line: str) -> u64 {
+    let quoted = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c == '"' { quoted = !quoted }
+        else if c == ':' && !quoted { return i }
+    }
+    line.len()
+}
+
+priv fn person(head: str, value: str) -> str {
+    let from = head.find("CN=") ?? head.len()
+    if from < head.len() {
+        let rest = head[from + 3..head.len()]
+        let name = if rest.starts_with("\"") {
+            let tail = rest[1..rest.len()]
+            let end = tail.find("\"") ?? tail.len()
+            tail[0..end].clone()
+        } else {
+            let end = rest.find(";") ?? rest.len()
+            rest[0..end].clone()
+        }
+        if !name.trim().is_empty() && !name.contains("@") { return unescape(name.trim()) }
+    }
+    let mail = value.trim().replace("mailto:", "").replace("MAILTO:", "")
+    let at = mail.find("@") ?? mail.len()
+    mail[0..at].clone()
+}
+
+priv fn unescape(s: str) -> str {
+    s.trim().replace("\\,", ",").replace("\\;", ";").replace("\\n", " ").replace("\\N", " ").replace("\\\\", "\\")
+}
+
+priv fn digits(s: str, from: u64, n: u64) -> Option<u64> {
+    if s.len() < from + n { return .None }
+    let v: u64 = 0
+    for i in from..from + n {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        v = v * 10 + (c - '0').to_u64()
+    }
+    .Some(v)
+}
+
+/// The local day and minute of `20261228T210000` or `20261228T210000Z`. A time with a zone name is
+/// taken as local time.
+priv fn parse_start(raw: str, offset: i64) -> Option<(i64, u64)> {
+    let s = raw.trim()
+    if s.len() < 13 || s.byte(8) != 'T' { return .None }
+    let .Some(day) = day_number(s) else { return .None }
+    let .Some(h) = digits(s, 9, 2) else { return .None }
+    let .Some(m) = digits(s, 11, 2) else { return .None }
+    if h > 23 || m > 59 { return .None }
+    let minute = (h * 60 + m).to_i64()
+    if s.ends_with("Z") { minute += offset / 60 }
+    if minute < 0 { day -= 1; minute += 1440 }
+    else if minute >= 1440 { day += 1; minute -= 1440 }
+    .Some((day, minute.to_u64()))
+}
+
+priv fn day_number(s: str) -> Option<i64> {
+    let .Some(_) = digits(s, 0, 8) else { return .None }
+    let iso = "${s[0..4]}-${s[4..6]}-${s[6..8]}"
+    let .Some(d) = (try std.time.parse_date(iso)).ok() else { return .None }
+    .Some(std.time.days_from_civil(d))
+}
+
+priv fn part(rule: str, key: str) -> str {
+    for p in rule.split(";") {
+        if p.starts_with(key) { return p[key.len()..p.len()].trim() }
+    }
+    ""
+}
+
+priv const DAYS: [str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+/// Monday is 0. Day 0, 1 January 1970, was a Thursday.
+priv fn week_day(day: i64) -> i64 { (((day + 3) % 7) + 7) % 7 }
+
+priv fn happens(first: i64, today: i64, rule: str, skipped: str, day: std.time.Date) -> bool {
+    let stamp = std.time.format_date(day).replace("-", "")
+    if first == today { return !skipped.contains(stamp) }
+    if rule.is_empty() || today < first || skipped.contains(stamp) { return false }
+    if day_number(part(rule, "UNTIL=")) is .Some(last) && today > last { return false }
+    let every = (std.num.parse_i64(part(rule, "INTERVAL=")) ?? 1)
+    if every < 1 { every = 1 }
+    let count = std.num.parse_i64(part(rule, "COUNT=")) ?? 0
+    let freq = part(rule, "FREQ=")
+    if freq == "DAILY" {
+        let n = today - first
+        return n % every == 0 && (count == 0 || n / every < count)
+    }
+    if freq != "WEEKLY" { return false }
+    let weeks = ((today - week_day(today)) - (first - week_day(first))) / 7
+    if weeks % every != 0 { return false }
+    let on = part(rule, "BYDAY=")
+    if on.is_empty() { return week_day(today) == week_day(first) && (count == 0 || weeks / every < count) }
+    if !on.contains(DAYS[week_day(today).to_u64()]) { return false }
+    if count == 0 { return true }
+    // Count the days that came before this one.
+    let seen: i64 = 0
+    for d in first..today {
+        let w = ((d - week_day(d)) - (first - week_day(first))) / 7
+        if w % every == 0 && on.contains(DAYS[week_day(d).to_u64()]) { seen += 1 }
+    }
+    seen < count
+}

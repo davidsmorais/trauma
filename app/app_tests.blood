@@ -1,0 +1,46 @@
+namespace trauma.app
+
+test "half-dense blood fills about half of the pixels, and the ends are exact" {
+    let n: u64 = 0
+    for y in 0..8u64 { for x in 0..8u64 {
+        n += ink_of(0.5, x, y)
+        assert ink_of(0.0, x, y) == 0 && ink_of(1.0, x, y) == 1 && ink_of(9.0, x, y) == 3 && ink_of(-1.0, x, y) == 0
+    } }
+    assert n == 32
+}
+
+test "every picture can be drawn at any size and time" (seed: u64, mut random: std.Tape) {
+    let w = random.pick(300)
+    let h = random.pick(60)
+    let frame = random.pick(100_000)
+    let _ = drip_field(w, h, frame)
+    let _ = heart_field(w, h, frame)
+    let _ = tube_field(random.pick(101), w, h, frame)
+    let _ = stain_field(frame, 1.0, w, h)
+    let _ = level_field([0.0, 0.5, 1.0], w, h)
+}
+
+test "invited people without a voice are offered, but not me" {
+    let c = Case {
+        dir: "/x", meeting: trauma.Meeting { started: 0, attendees: "David Morais, Ana, , Rui, Ana" }
+        transcript: trauma.Transcript { speakers: [trauma.Speaker { label: "Speaker 1", match_name: "Rui" }] }
+    }
+    assert unclaimed(c, "David") == ["Ana"]
+    set_name(mut c.meeting, "Speaker 1", "Ana")
+    set_name(mut c.meeting, "Speaker 1", "Bo")
+    assert c.meeting.names.len() == 1 && unclaimed(c, "") == ["David Morais", "Ana", "Rui"]
+}
+
+test "levels" {
+    assert level([0, 0, 0, 0]) == 0.0
+    assert level([0, 128]) == 1.0
+    let kept: Vec<f32> = []
+    for i in 0..200u64 { push_level(mut kept, i.to_f32()) }
+    assert kept.len() == LEVELS && kept[LEVELS - 1] == 199.0
+}
+
+test "every stage of the engine has its own line" {
+    for raw in ["Queued", "Finding voices", "Telling voices apart", "Loading the speech model", "Transcribing",
+        "Loading the summary model", "Writing the summary", "Downloading", "Checking", "Unpacking"] { assert stage(raw) != raw }
+    assert verdict(30) == "Paper cut" && verdict(7200) == "Massacre" && harm(9999) == 1.0
+}

@@ -1,0 +1,104 @@
+namespace trauma
+
+/// The label of the person whose microphone is recorded.
+pub const YOU: str = "You"
+
+/// Something one person said. Times are milliseconds from the start of the recording.
+@derive(std.Json, std.Eq)
+pub struct Turn {
+    pub start: u64
+    pub end: u64
+    pub speaker: str
+    pub text: str
+}
+
+/// A voice found in a recording. `label` is what the transcript calls it, such as `Speaker 1`.
+@derive(std.Json)
+pub struct Speaker {
+    pub label: str
+    pub voice: Vec<f64> = []
+    /// The saved voice this one sounds like, or empty.
+    pub match_name: str = ""
+    pub match_score: f64 = 0.0
+}
+
+/// What the engine writes when it has transcribed a recording.
+@derive(std.Json)
+pub struct Transcript {
+    pub speakers: Vec<Speaker> = []
+    pub turns: Vec<Turn> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct Named {
+    pub label: str
+    pub name: str
+}
+
+/// What the window writes. The engine only reads it.
+@derive(std.Json)
+pub struct Meeting {
+    pub title: str = ""
+    /// Seconds since 1970 in UTC, and the local offset at that moment.
+    pub started: i64
+    pub offset: i64 = 0
+    pub seconds: u64 = 0
+    pub attendees: str = ""
+    pub names: Vec<Named> = []
+    /// The note on disk, and what Trauma last wrote to it.
+    pub note_path: str = ""
+    pub note_hash: u64 = 0
+}
+
+/// How far the engine is, in `status.json`.
+@derive(std.Json, std.Eq)
+pub struct Status {
+    pub stage: str = ""
+    pub percent: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Json, std.Eq)
+pub struct Settings {
+    pub notes_dir: str = ""
+    pub my_name: str = ""
+    pub speech_model: str = "parakeet"
+    /// Empty means no summaries.
+    pub summary_model: str = "qwen3-4b"
+    pub keep_audio: bool = false
+    pub calendar: str = ""
+    pub animate: bool = true
+}
+
+pub fn Meeting.local(m: Meeting) -> std.time.DateTime {
+    std.time.utc(std.time.Timestamp { ns: (m.started + m.offset) * 1_000_000_000 })
+}
+
+pub fn Meeting.shown_title(m: Meeting) -> str {
+    let t = m.title.trim()
+    if t.is_empty() { "Meeting" } else { t }
+}
+
+/// The name to show for a label: the one the user gave, else a recognised voice, else the label.
+pub fn display_name(label: str, m: Meeting, t: Transcript, my_name: str) -> str {
+    for n in m.names {
+        if n.label == label && !n.name.trim().is_empty() { return n.name.trim() }
+    }
+    if label == YOU {
+        return if my_name.trim().is_empty() { YOU.clone() } else { my_name.trim() }
+    }
+    for s in t.speakers {
+        if s.label == label && !s.match_name.is_empty() { return s.match_name.clone() }
+    }
+    label.clone()
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `1:02:03` or `02:03`.
+pub fn clock(ms: u64) -> str {
+    let s = ms / 1000
+    let h = s / 3600
+    let rest = "${two((s / 60) % 60)}:${two(s % 60)}"
+    if h > 0 { "$h:$rest" } else { rest }
+}

@@ -1,0 +1,57 @@
+namespace trauma.engine
+
+/// Fetches a model with curl, checks its SHA-256 and only then puts it in place. A download that
+/// was cut off goes on where it stopped.
+fn download(home: trauma.Home, id: str) needs { std.sys.Fs, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let .Some(m) = trauma.model(id) else { fail Trouble { text: "Unknown model $id." } }
+    if trauma.installed(home, m) { return }
+    let models = home.models().clone()
+    std.sys.Fs.make_dir_all(models)?
+    let part = "$models/$id.part"
+    let state = "$models/$id.status"
+    std.sys.Fs.make_dir_all(state)?
+    report(state, "Downloading", 0)
+
+    let cmd = tied("curl", ["-fsSL", "--proto", "=https", "--retry", "3", "-C", "-", "-o", part.clone(), m.url.clone()])
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    let ended: Option<std.sys.Exit> = .None
+    while ended.is_none() {
+        ended = child.wait_within(500_000_000) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if (try std.sys.Fs.stat(part)) is .Ok(s) { report(state, "Downloading", std.num.min(s.len * 97 / m.bytes, 97)) }
+    }
+    let out = std.sys.IoChild.close(move child)?
+    // A complete .part makes curl fail, so the checksum decides. No file at all is a failure.
+    if !std.sys.Fs.exists(part)? { fail Trouble { text: "The download did not start. ${out.stderr.trim()}" } }
+
+    report(state, "Checking", 98)
+    let sum = std.sys.command("sha256sum")
+    sum.args = [part.clone()]
+    let checked = std.sys.Process.run_status(sum)?
+    if !checked.stdout.starts_with(m.sha256) {
+        if !(ended is .Some(.Code(0))) { fail Trouble { text: "The download stopped early. Try again to continue it. ${out.stderr.trim()}" } }
+        std.sys.Fs.remove(part)?
+        fail Trouble { text: "${m.title} did not match its checksum, so it was thrown away." }
+    }
+    let target = "$models/${m.folder}"
+    if m.archive {
+        report(state, "Unpacking", 99)
+        let fresh = "$models/$id.unpacked"
+        if std.sys.Fs.exists(fresh)? { std.sys.Fs.remove_tree(fresh)? }
+        std.sys.Fs.make_dir_all(fresh)?
+        let tar = std.sys.command("tar")
+        tar.args = ["-xjf", part.clone(), "-C", fresh.clone(), "--no-same-owner"]
+        let done = std.sys.Process.run_status(tar)?
+        if !(done.status is .Code(0)) { fail Trouble { text: "Unpacking failed: ${done.stderr.trim()}" } }
+        if std.sys.Fs.exists(target)? { std.sys.Fs.remove_tree(target)? }
+        std.sys.Fs.rename("$fresh/${m.folder}", target)?
+        std.sys.Fs.remove_tree(fresh)?
+        std.sys.Fs.remove(part)?
+    } else {
+        std.sys.Fs.make_dir_all(target)?
+        std.sys.Fs.rename(part, "$target/${m.file}")?
+    }
+    report(state, "Done", 100)
+}

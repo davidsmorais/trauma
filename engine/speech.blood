@@ -1,0 +1,55 @@
+namespace trauma.engine
+
+/// sherpa-onnx, through `speech.c`.
+extern service Speech {
+    fn asr_open(kind: i32, dir: [u8], threads: i32) -> i32 = "trauma_asr_open"
+    fn asr_close() = "trauma_asr_close"
+    fn asr_text(pcm: [f32], mut out: [u8]) -> i64 = "trauma_asr_text"
+    fn diarize(seg: [u8], emb: [u8], threads: i32, voices: i32, threshold: f32, pcm: [f32], mut out: [f32]) -> i64 = "trauma_diarize"
+    fn speech(model: [u8], pcm: [f32], mut out: [u32]) -> i64 = "trauma_speech"
+    fn voice(model: [u8], threads: i32, pcm: [f32], mut out: [f32]) -> i64 = "trauma_voice"
+}
+
+/// Why the engine gave up, in words for the user.
+pub struct Trouble { pub text: str }
+
+pub fn io_text(e: std.sys.IoError) -> str {
+    let why = match e.kind {
+        .NotFound => "not found"
+        .Denied => "no permission"
+        .NotPermitted => "not allowed"
+        .NotDir => "not a folder"
+        .TimedOut => "took too long"
+        .Other { code } => if code == 28 { "the disk is full" } else { "system error $code" }
+        _ => "could not be used"
+    }
+    "${e.path}: $why"
+}
+
+pub const RATE: u64 = 16_000
+
+/// Signed 16-bit little-endian samples as numbers from -1 to 1.
+pub fn samples(raw: [u8]) -> Vec<f32> {
+    let n = raw.len() / 2
+    let out: Vec<f32> = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let u = raw[i * 2].to_i32() + raw[i * 2 + 1].to_i32() * 256
+        let v = if u >= 32768 { u - 65536 } else { u }
+        out.push(v.to_f32() / 32768.0)
+    }
+    out
+}
+
+/// A track nobody spoke on is all zeros or faint noise.
+pub fn silent(pcm: Vec<f32>) -> bool {
+    for x in pcm { if x > 0.003 || x < -0.003 { return false } }
+    true
+}
+
+/// The samples between two times, clipped to the track.
+pub fn cut(pcm: Vec<f32>, from_ms: u64, to_ms: u64) -> Vec<f32> {
+    let a = std.num.min(from_ms * RATE / 1000, pcm.len())
+    let b = std.num.min(to_ms * RATE / 1000, pcm.len())
+    if b <= a { return [] }
+    pcm.slice(a, b)
+}

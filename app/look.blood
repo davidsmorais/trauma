@@ -1,0 +1,35 @@
+namespace trauma.app
+
+// Ink, wet blood, dried blood and bone. Text on every surface keeps a contrast of at least 4.5.
+fn ink() -> ui.Color { ui.Color.from_rgb(0x0b0708, 1.0) }
+fn slab() -> ui.Color { ui.Color.from_rgb(0x160d0f, 1.0) }
+fn flesh() -> ui.Color { ui.Color.from_rgb(0x221316, 1.0) }
+fn scar() -> ui.Color { ui.Color.from_rgb(0x4b1d26, 1.0) }
+fn dried() -> ui.Color { ui.Color.from_rgb(0x7a1022, 1.0) }
+fn blood() -> ui.Color { ui.Color.from_rgb(0xc8142f, 1.0) }
+fn fresh() -> ui.Color { ui.Color.from_rgb(0xff4258, 1.0) }
+fn bone() -> ui.Color { ui.Color.from_rgb(0xf3e9e2, 1.0) }
+fn ash() -> ui.Color { ui.Color.from_rgb(0xb8a29f, 1.0) }
+
+// OpenMono for reading, OpenMono Kinky for the wordmark, headings and jokes.
+const BODY: u8 = 16
+const FIRM: u8 = 17
+const STRONG: u8 = 18
+const HEAVY: u8 = 19
+const KINKY: u8 = 20
+const KINKY_FIRM: u8 = 21
+const KINKY_SLANT: u8 = 22
+
+/// Loads the fonts that come with the program. A missing one falls back to the system's.
+fn load_fonts(mut w: ui.Window, dir: str) needs { ui.WindowHost } {
+    let files: [(u8, str); 7] = [
+        (BODY, "OpenMono-Regular"), (FIRM, "OpenMono-Medium"), (STRONG, "OpenMono-SemiBold"), (HEAVY, "OpenMono-Bold")
+        (KINKY, "OpenMonoKinky-Bold"), (KINKY_FIRM, "OpenMonoKinky-Medium"), (KINKY_SLANT, "OpenMonoKinky-Italic")
+    ]
+    for f in files { let _ = w.font(f.0, "$dir/${f.1}.ttf", 0) }
+}
+
+fn words(pt: f32, face: u8, c: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(pt, face), color: .Some(c) } }
+
+/// How many sound levels a recording screen keeps.
+const LEVELS: u64 = 80

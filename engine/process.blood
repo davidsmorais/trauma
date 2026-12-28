@@ -1,0 +1,149 @@
+namespace trauma.engine
+
+struct Job { home: trauma.Home, settings: trauma.Settings, dir: str, threads: i32 }
+
+fn report(dir: str, stage: str, percent: u64) needs { std.sys.Fs } {
+    let s = trauma.Status { stage: stage.clone(), percent: std.num.min(percent, 100) }
+    trauma.store(std.path.join(dir, "status.json"), s) catch { std.sys.IoError { .. } => return }
+}
+
+fn need(home: trauma.Home, id: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let .Some(m) = trauma.model(id) else { fail Trouble { text: "Unknown model $id." } }
+    if !trauma.installed(home, m) { fail Trouble { text: "${m.title} is not downloaded yet. Get it under Settings." } }
+    home.model_file(m)
+}
+
+fn track(dir: str, name: str) -> Vec<f32> needs { std.sys.Fs } {
+    let .Ok(raw) = (try std.sys.Fs.read(std.path.join(dir, name))) else { return [] }
+    samples(raw.view_of())
+}
+
+fn ms(seconds: f32) -> u64 { if seconds <= 0.0 { 0 } else { (seconds * 1000.0).to_u64() } }
+
+/// Turns both tracks of a recording into a transcript.
+fn transcribe(job: Job) -> trauma.Transcript needs { std.sys.Fs, Speech } fails { Trouble } {
+    let seg = need(job.home, "segmentation")?
+    let emb = need(job.home, "voices")?
+    let vad = need(job.home, "vad")?
+    let tokens = need(job.home, job.settings.speech_model)?
+    let asr_dir = std.path.parent(tokens) ?? "."
+    report(job.dir, "Finding voices", 2)
+
+    let mic = track(job.dir, "mic.raw")
+    let system = track(job.dir, "system.raw")
+    if mic.is_empty() && system.is_empty() { fail Trouble { text: "The recording has no sound in it." } }
+
+    let mic_spans: Vec<trauma.Span> = []
+    if !silent(mic) {
+        let found = Vec.filled<u32>(std.num.max(mic.len() / 1600, 64), 0)
+        let n = Speech.speech(vad, mic.view_of(), mut found)
+        if n < 0 { fail Trouble { text: "Speech detection did not start." } }
+        for i in 0..n.to_u64() {
+            mic_spans.push(trauma.Span { start: found[i * 2].to_u64() * 1000 / RATE, end: found[i * 2 + 1].to_u64() * 1000 / RATE, voice: 0 })
+        }
+        mic_spans = trauma.join_spans(mic_spans, 700, 20_000)
+    }
+    report(job.dir, "Telling voices apart", 5)
+
+    let heard: Vec<trauma.Span> = []
+    let speakers: Vec<trauma.Speaker> = []
+    if mic_spans.len() > 0 { speakers.push(trauma.Speaker { label: trauma.YOU }) }
+    if !silent(system) {
+        let found = Vec.filled<f32>(std.num.max(system.len() / 1600, 64) * 3, 0.0)
+        let n = Speech.diarize(seg, emb, job.threads, 0, VOICE_SPLIT, system.view_of(), mut found)
+        if n < 0 { fail Trouble { text: "Speaker separation did not work on this recording." } }
+        // Number the voices in the order they speak.
+        let order: Vec<u64> = []
+        for i in 0..n.to_u64() {
+            let who = found[i * 3 + 2].to_u64()
+            let at = order.len()
+            for k in 0..order.len() { if order[k] == who { at = k } }
+            if at == order.len() { order.push(who) }
+            heard.push(trauma.Span { start: ms(found[i * 3]), end: ms(found[i * 3 + 1]), voice: at })
+        }
+        let voices: Vec<Vec<f64>> = []
+        for k in 0..order.len() {
+            report(job.dir, "Telling voices apart", 20 + 3 * k / order.len())
+            voices.push(voice_of(system, heard, k, emb, job.threads))
+        }
+        let to = trauma.settle(heard, voices, 1500)
+        for i in 0..heard.len() { heard[i].voice = to[heard[i].voice] }
+        heard = trauma.drop_covered(heard, 1500)
+        let people: u64 = 0
+        for v in to { people = std.num.max(people, v + 1) }
+        for k in 0..people {
+            speakers.push(trauma.Speaker { label: "Speaker ${k + 1}", voice: voice_of(system, heard, k, emb, job.threads) })
+        }
+        heard = trauma.join_spans(heard, 900, 24_000)
+    }
+
+    report(job.dir, "Loading the speech model", 25)
+    let kind: i32 = if job.settings.speech_model == "whisper-turbo" { 1 } else { 0 }
+    if Speech.asr_open(kind, asr_dir, job.threads) != 0 {
+        fail Trouble { text: "The speech model did not load. Download it again under Settings." }
+    }
+    let total = std.num.max(length(mic_spans) + length(heard), 1)
+    let done: u64 = 0
+    let mine: Vec<trauma.Turn> = []
+    for s in mic_spans {
+        mine.push(trauma.Turn { start: s.start, end: s.end, speaker: trauma.YOU, text: words_in(mic, s)? })
+        done += s.end - s.start
+        report(job.dir, "Transcribing", 27 + done * 53 / total)
+    }
+    let theirs: Vec<trauma.Turn> = []
+    for s in heard {
+        theirs.push(trauma.Turn { start: s.start, end: s.end, speaker: "Speaker ${s.voice + 1}", text: words_in(system, s)? })
+        done += s.end - s.start
+        report(job.dir, "Transcribing", 27 + done * 53 / total)
+    }
+    Speech.asr_close()
+
+    if trauma.load<trauma.VoiceBook>(job.home.voices()) is .Some(book) { trauma.recognise(mut speakers, book) }
+    let turns = trauma.conversation(mine, theirs)
+    let present: Vec<trauma.Speaker> = []
+    for s in speakers {
+        let spoke = false
+        for t in turns { if t.speaker == s.label { spoke = true } }
+        if spoke { present.push(s.clone()) }
+    }
+    trauma.Transcript { speakers: move present, turns: move turns }
+}
+
+/// How different two voices must be to count as two people. Higher joins more.
+const VOICE_SPLIT: f32 = 0.7
+
+fn length(spans: Vec<trauma.Span>) -> u64 {
+    let n: u64 = 0
+    for s in spans { n += s.end - s.start }
+    n
+}
+
+/// Recognisers start late on a word at the very edge, so each stretch gets a little air.
+fn words_in(pcm: Vec<f32>, s: trauma.Span) -> str needs { Speech } fails { Trouble } {
+    let from = if s.start > 120 { s.start - 120 } else { 0 }
+    let part = cut(pcm, from, s.end + 120)
+    if part.len() < 1600 { return "" }
+    let out = Vec.filled<u8>(16_384, 0)
+    let n = Speech.asr_text(part.view_of(), mut out)
+    if n < 0 { fail Trouble { text: "The speech model stopped working." } }
+    std.text.from_utf8_lossy(out.slice(0, n.to_u64())).trim()
+}
+
+/// Describes a voice from up to 30 seconds of its longest stretches.
+fn voice_of(pcm: Vec<f32>, spans: Vec<trauma.Span>, who: u64, model: str, threads: i32) -> Vec<f64> needs { Speech } {
+    let mine: Vec<trauma.Span> = []
+    for s in spans { if s.voice == who { mine.push(s) } }
+    mine.sort_by { a, b => (b.end - b.start).cmp(a.end - a.start) }
+    let sound: Vec<f32> = []
+    for s in mine {
+        for x in cut(pcm, s.start, s.end) { sound.push(x) }
+        if sound.len() >= 30 * RATE { break }
+    }
+    // Under a second of speech says too little about a voice to recognise it later.
+    if sound.len() < RATE { return [] }
+    let out = Vec.filled<f32>(2048, 0.0)
+    let n = Speech.voice(model, threads, sound.view_of(), mut out)
+    let voice: Vec<f64> = []
+    if n > 0 { for i in 0..n.to_u64() { voice.push(out[i].to_f64()) } }
+    voice
+}

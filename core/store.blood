@@ -1,0 +1,65 @@
+namespace trauma
+
+/// Where Trauma keeps its own files. Notes go to the folder in the settings instead.
+pub struct Home { pub dir: str }
+
+pub fn Home.settings(h: Home) -> str { std.path.join(h.dir, "settings.json") }
+pub fn Home.voices(h: Home) -> str { std.path.join(h.dir, "voices.json") }
+pub fn Home.models(h: Home) -> str { std.path.join(h.dir, "models") }
+pub fn Home.meetings(h: Home) -> str { std.path.join(h.dir, "meetings") }
+pub fn Home.model_file(h: Home, m: Model) -> str { std.path.join(std.path.join(h.models(), m.folder), m.file) }
+
+/// `TRAUMA_HOME`, else `trauma` in the user's data folder.
+pub fn find_home() -> Home needs { std.sys.Env } {
+    if std.sys.Env.var("TRAUMA_HOME") is .Some(d) { if !d.is_empty() { return Home { dir: d } } }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) { if d.starts_with("/") { return Home { dir: std.path.join(d, "trauma") } } }
+    Home { dir: std.path.join(std.sys.Env.var("HOME") ?? ".", ".local/share/trauma") }
+}
+
+/// `~/notes` with the home folder filled in.
+pub fn expand(path: str) -> str needs { std.sys.Env } {
+    let p = path.trim()
+    let home = std.sys.Env.var("HOME") ?? ""
+    if p == "~" { return home }
+    if p.starts_with("~/") {
+        let rest = p[2..p.len()].clone()
+        return "$home/$rest"
+    }
+    p
+}
+
+pub fn load<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    let .Ok(raw) = (try std.sys.Fs.read(path)) else { return .None }
+    let .Ok(value) = (try std.json.decode<T>(std.text.from_utf8_lossy(raw))) else { return .None }
+    .Some(move value)
+}
+
+pub fn store<T: std.Json>(path: str, value: T) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, std.json.encode(value))?
+}
+
+pub fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(raw) = (try std.sys.Fs.read(path)) else { return "" }
+    std.text.from_utf8_lossy(raw)
+}
+
+pub fn installed(h: Home, m: Model) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(h.model_file(m)) ?? false
+}
+
+pub fn missing(h: Home, s: Settings) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for id in needed(s) {
+        if model(id) is .Some(m) { if !installed(h, m) { out.push(id.clone()) } }
+    }
+    out
+}
+
+/// The recordings, newest first. Their folders are named after their start.
+pub fn meeting_dirs(h: Home) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let .Ok(all) = (try std.sys.Fs.list(h.meetings())) else { return [] }
+    for e in all { if e.kind is .Dir { out.push(std.path.join(h.meetings(), e.name)) } }
+    out.sort_by { a, b => b.cmp(a) }
+    out
+}

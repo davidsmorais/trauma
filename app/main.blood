@@ -1,0 +1,19 @@
+namespace trauma.app
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let s = boot()
+        let fonts = "${std.path.parent(s.engine) ?? "."}/fonts"
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let started = false
+        while r.next(mut s, { _, mut sh => sh.window(ui.app.MAIN, "Trauma", 1080.0, 760.0) }, { _, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => act(mut s, move msg, mut cmds) }) {
+            if started { continue }
+            if !r.is_open(ui.app.MAIN) { return 2 }
+            r.with_window(ui.app.MAIN) { mut w => load_fonts(mut w, fonts) }
+            // The first tick starts the clock; after that every tick asks for the next.
+            started = r.send(mut s, ui.app.MAIN, .Tick, { mut s, move msg, mut cmds => act(mut s, move msg, mut cmds) })
+        }
+        0
+    }
+}

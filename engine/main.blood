@@ -1,0 +1,65 @@
+namespace trauma.engine
+
+const USAGE: str = "trauma-engine download MODEL    fetch a model
+trauma-engine process FOLDER    transcribe and summarise a recording
+trauma-engine summarise FOLDER  write only the summary again
+trauma-engine note FOLDER       write the Markdown note"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Speech } {
+        let args = std.os.args()
+        if args.len() < 2 { std.sys.Stdio.eprintln(USAGE); return 2 }
+        let home = trauma.find_home()
+        let what = args[1].clone()
+        let where_to = if args[0] == "download" { "${home.models()}/$what.status" } else { what.clone() }
+        let answer: Option<str> = .None
+        try { run(home, args[0], what)? } catch {
+            Trouble { text } => answer = .Some(text)
+            std.sys.IoError { path, kind } => answer = .Some(io_text(std.sys.IoError { path, kind }))
+        }
+        let .Some(text) = answer else { return 0 }
+        std.sys.Stdio.eprintln(text)
+        trauma.store("$where_to/status.json", trauma.Status { stage: "Failed", error: text }) catch { std.sys.IoError { .. } => return 1 }
+        1
+    }
+}
+
+fn run(home: trauma.Home, verb: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Speech } fails { Trouble, std.sys.IoError } {
+    if verb == "download" { return download(home, what)? }
+    if verb != "process" && verb != "summarise" && verb != "note" { fail Trouble { text: USAGE } }
+    let settings = trauma.load<trauma.Settings>(home.settings()) ?? trauma.Settings {}
+    let keep = settings.keep_audio
+    let job = Job { home: home.clone(), settings: move settings, dir: what.clone(), threads: threads() }
+    let file = "$what/transcript.json"
+    if verb == "note" {
+        let .Some(m) = trauma.load<trauma.Meeting>("$what/meeting.json") else { fail Trouble { text: "No meeting in $what." } }
+        trauma.save_note(mut m, trauma.load<trauma.Transcript>(file) ?? trauma.Transcript {}, trauma.read_or_empty("$what/summary.md"), job.settings)?
+        trauma.store("$what/meeting.json", m)?
+        return
+    }
+    let t: trauma.Transcript = if verb == "process" { transcribe(job)? } else { trauma.load<trauma.Transcript>(file) ?? trauma.Transcript {} }
+    if verb == "process" {
+        trauma.store(file, t)?
+        if !keep {
+            for name in ["mic.raw", "system.raw"] {
+                if std.sys.Fs.exists("$what/$name")? { std.sys.Fs.remove("$what/$name")? }
+            }
+        }
+    }
+    let trouble = ""
+    if !job.settings.summary_model.is_empty() {
+        try { std.sys.write_text("$what/summary.md", summarise(job, t)?)? } catch {
+            // The transcript is safe by now, so the meeting still counts as done.
+            Trouble { text } => trouble = "The transcript is ready, but there is no summary. $text"
+            e => fail e
+        }
+    }
+    trauma.store("$what/status.json", trauma.Status { stage: "Done", percent: 100, error: trouble })?
+}
+
+/// Half the processors, so the computer stays usable, and at most 8.
+fn threads() -> i32 needs { std.sys.Process } {
+    let .Ok(out) = (try std.sys.Process.run_status(std.sys.command("nproc"))) else { return 2 }
+    let n = std.num.parse_i64(out.stdout.trim()) ?? 4
+    std.num.clamp(n / 2, 2, 8).to_i32()
+}

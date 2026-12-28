@@ -1,0 +1,125 @@
+namespace trauma
+
+/// A voice the user asked Trauma to recognise. The numbers describe how it sounds; the sound itself
+/// is not kept.
+@derive(std.Json)
+pub struct SavedVoice {
+    pub name: str
+    pub voice: Vec<f64>
+    pub samples: u64 = 1
+}
+
+@derive(std.Json)
+pub struct VoiceBook { pub voices: Vec<SavedVoice> = [] }
+
+/// How alike two voices must be to get a saved name.
+pub const SAME_VOICE: f64 = 0.55
+
+/// From -1 to 1, where 1 is the same direction. Unusable input gives 0.
+pub fn likeness(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    if a.len() != b.len() || a.is_empty() { return 0.0 }
+    let dot = 0.0
+    let na = 0.0
+    let nb = 0.0
+    for i in 0..a.len() {
+        dot += a[i] * b[i]
+        na += a[i] * a[i]
+        nb += b[i] * b[i]
+    }
+    if na <= 0.0 || nb <= 0.0 { return 0.0 }
+    dot / (na * nb).sqrt()
+}
+
+/// Names each voice after the saved one it is most like. A saved name is used once per meeting, for
+/// its best match.
+pub fn recognise(mut speakers: Vec<Speaker>, book: VoiceBook) {
+    let used: Vec<bool> = Vec.filled<bool>(book.voices.len(), false)
+    let done: Vec<bool> = Vec.filled<bool>(speakers.len(), false)
+    for _ in 0..speakers.len() {
+        let best = SAME_VOICE
+        let at: Option<(u64, u64)> = .None
+        for i in 0..speakers.len() {
+            if done[i] { continue }
+            for k in 0..book.voices.len() {
+                if used[k] { continue }
+                let score = likeness(speakers[i].voice, book.voices[k].voice)
+                if score >= best {
+                    best = score
+                    at = .Some((i, k))
+                }
+            }
+        }
+        let .Some(hit) = at else { return }
+        done[hit.0] = true
+        used[hit.1] = true
+        speakers[hit.0].match_name = book.voices[hit.1].name.clone()
+        speakers[hit.0].match_score = best
+    }
+}
+
+/// Saves a voice, or averages it into the one already saved under that name.
+pub fn VoiceBook.learn(mut book: VoiceBook, name: str, voice: Vec<f64>) {
+    let who = name.trim()
+    if who.is_empty() || voice.is_empty() { return }
+    for i in 0..book.voices.len() {
+        if book.voices[i].name == who && book.voices[i].voice.len() == voice.len() {
+            let n = book.voices[i].samples.to_f64()
+            for k in 0..voice.len() {
+                book.voices[i].voice[k] = (book.voices[i].voice[k] * n + voice[k]) / (n + 1.0)
+            }
+            book.voices[i].samples += 1
+            return
+        }
+    }
+    book.voices.push(SavedVoice { name: who.clone(), voice: voice.clone() })
+}
+
+pub fn VoiceBook.forget(mut book: VoiceBook, name: str) {
+    let kept: Vec<SavedVoice> = []
+    for v in book.voices { if v.name != name { kept.push(v.clone()) } }
+    book.voices = move kept
+}
+
+/// A cough or an "mm" can look like one more person. Voices heard for less than `least`
+/// milliseconds are given to the longer voice they sound most like. In long recordings one person can
+/// also be found twice, so longer voices that are alike become one. Answers the new voice of each
+/// old one, numbered without gaps.
+pub fn settle(spans: Vec<Span>, voices: Vec<Vec<f64>>, least: u64) -> Vec<u64> {
+    let total = Vec.filled<u64>(voices.len(), 0)
+    for s in spans { total[s.voice] += s.end - s.start }
+    let to: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..voices.len() {
+        to.push(next)
+        if total[i] < least { continue }
+        let best = SAME_VOICE
+        let twin: Option<u64> = .None
+        for k in 0..i {
+            if total[k] < least { continue }
+            let score = likeness(voices[i], voices[k])
+            if score >= best {
+                best = score
+                twin = .Some(to[k])
+            }
+        }
+        if twin is .Some(who) { to[i] = who } else { next += 1 }
+    }
+    // Everyone was brief: nothing to compare with.
+    if next == 0 {
+        for i in 0..to.len() { to[i] = i }
+        return to
+    }
+    for i in 0..voices.len() {
+        if total[i] >= least { continue }
+        let best = -2.0
+        for k in 0..voices.len() {
+            if total[k] < least { continue }
+            let score = likeness(voices[i], voices[k])
+            if score > best {
+                best = score
+                to[i] = to[k]
+            }
+        }
+    }
+    to
+}

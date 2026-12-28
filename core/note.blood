@@ -1,0 +1,105 @@
+namespace trauma
+
+/// Replaces a label such as `Speaker 1` with a name, but leaves `Speaker 10` alone.
+pub fn rename(text: str, label: str, name: str) -> str {
+    if label.is_empty() || label == name { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    while (try text.find_from(label, at)).ok() is .Some(hit) {
+        let end = hit + label.len()
+        out.push(text[at..hit])
+        let next: u8 = if end < text.len() { text.byte(end) } else { ' ' }
+        let before: u8 = if hit > 0 { text.byte(hit - 1) } else { ' ' }
+        out.push(if part_of_word(next) || part_of_word(before) { label } else { name })
+        at = end
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+priv fn part_of_word(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128
+}
+
+/// The summary with the names the user gave. It was written with labels, so renaming someone does
+/// not need the model again. `You` is a common word, so the model is told `Me` instead.
+pub fn named_summary(summary: str, m: Meeting, t: Transcript, my_name: str) -> str {
+    let out = summary.clone()
+    for s in t.speakers {
+        if s.label == YOU { continue }
+        out = rename(out, s.label, display_name(s.label, m, t, my_name))
+    }
+    rename(out, SELF_LABEL, display_name(YOU, m, t, my_name))
+}
+
+/// What the summary model calls the microphone's owner.
+pub const SELF_LABEL: str = "Host"
+
+/// Markdown for one meeting.
+pub fn render_note(m: Meeting, t: Transcript, summary: str, my_name: str) -> str {
+    let when = m.local()
+    let out = "# ${m.shown_title()}\n\n"
+    out.push("- **Date:** ${std.time.format_civil(when, "%Y-%m-%d %H:%M")}\n")
+    out.push("- **Length:** ${clock(m.seconds * 1000)}\n")
+    let who: Vec<str> = []
+    for s in t.speakers {
+        let n = display_name(s.label, m, t, my_name)
+        if !who.contains(n) { who.push(move n) }
+    }
+    if who.len() > 0 { out.push("- **Speakers:** ${std.text.join(who, ", ")}\n") }
+    if !m.attendees.trim().is_empty() { out.push("- **Invited:** ${m.attendees.trim()}\n") }
+    if !summary.trim().is_empty() {
+        out.push("\n${named_summary(summary, m, t, my_name).trim()}\n")
+    }
+    out.push("\n## Transcript\n")
+    if t.turns.is_empty() { out.push("\nNo speech was found.\n") }
+    for turn in t.turns {
+        out.push("\n**${display_name(turn.speaker, m, t, my_name)}** (${clock(turn.start)}): ${turn.text}\n")
+    }
+    out
+}
+
+/// `2026-12-28 2117 Weekly sync`, without characters that file systems or sync tools refuse.
+pub fn note_name(m: Meeting) -> str {
+    let out = std.time.format_civil(m.local(), "%Y-%m-%d %H%M ")
+    let used: u64 = 0
+    for c in m.shown_title().chars() {
+        if used >= 80 { break }
+        let bad = c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == '#' || c == '[' || c == ']' || c == '^'
+        std.text.push_char(mut out, std.text.Char(if bad { 32 } else { c }))
+        used += 1
+    }
+    out.trim()
+}
+
+/// FNV-1a, only to notice that a note was edited by hand.
+@overflow(wrap)
+pub fn fingerprint(text: str) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()) * 0x0000_0100_0000_01b3 }
+    h
+}
+
+/// Writes the note and remembers where. A note that was edited by hand is never overwritten or
+/// removed: the new version gets its own name.
+pub fn save_note(mut m: Meeting, t: Transcript, summary: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = render_note(m, t, summary, s.my_name)
+    std.sys.Fs.make_dir_all(s.notes_dir)?
+    let base = note_name(m)
+    let ours = !m.note_path.is_empty() && untouched(m.note_path, m.note_hash)
+    let path = std.path.join(s.notes_dir, "$base.md")
+    let n: u64 = 2
+    while (std.sys.Fs.exists(path)?) && !(ours && path == m.note_path) {
+        path = std.path.join(s.notes_dir, "$base ($n).md")
+        n += 1
+    }
+    std.sys.Fs.write_atomic(path, text)?
+    if ours && path != m.note_path { std.sys.Fs.remove(m.note_path)? }
+    m.note_hash = fingerprint(text)
+    m.note_path = move path
+}
+
+priv fn untouched(path: str, hash: u64) -> bool needs { std.sys.Fs } {
+    let .Ok(text) = (try std.sys.Fs.read(path)) else { return false }
+    fingerprint(std.text.from_utf8_lossy(text)) == hash
+}

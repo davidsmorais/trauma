@@ -1,0 +1,126 @@
+namespace trauma
+
+/// A stretch of speech by one voice, before it is turned into text.
+@derive(Copy, std.Eq, std.Json)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+    pub voice: u64
+}
+
+/// Joins neighbouring spans of the same voice so the recogniser hears whole sentences. A joined
+/// span never gets longer than `longest`, and a longer one is cut.
+pub fn join_spans(spans: Vec<Span>, gap: u64, longest: u64) -> Vec<Span> requires longest > 0 {
+    let out: Vec<Span> = []
+    for s in spans {
+        if s.end <= s.start { continue }
+        let n = out.len()
+        if n > 0 {
+            let last = out[n - 1]
+            if last.voice == s.voice && s.start <= last.end + gap && std.num.max(last.end, s.end) - last.start <= longest {
+                out[n - 1].end = std.num.max(last.end, s.end)
+                continue
+            }
+        }
+        let at = s.start
+        while s.end - at > longest {
+            out.push(Span { start: at, end: at + longest, voice: s.voice })
+            at += longest
+        }
+        if s.end > at { out.push(Span { start: at, end: s.end, voice: s.voice }) }
+    }
+    out
+}
+
+/// Lowercase words without punctuation. Accented letters keep their bytes.
+pub fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        let plain = c > 127 || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        let upper = c >= 'A' && c <= 'Z'
+        if plain || upper {
+            std.text.push_char(mut word, std.text.Char(if upper { c + 32 } else { c }))
+        } else if !word.is_empty() {
+            out.push(word.clone())
+            word = ""
+        }
+    }
+    if !word.is_empty() { out.push(move word) }
+    out
+}
+
+/// The share of `a`'s words that also occur in `b`, from 0 to 1.
+pub fn overlap(a: Vec<str>, b: Vec<str>) -> f64 {
+    if a.is_empty() { return 0.0 }
+    let left: Map<str, u64> = Map.new()
+    for w in b { left.insert(w.clone(), (left.lookup(w) ?? 0) + 1) }
+    let hits: u64 = 0
+    for w in a {
+        let n = left.lookup(w) ?? 0
+        if n > 0 {
+            hits += 1
+            left.insert(w.clone(), n - 1)
+        }
+    }
+    hits.to_f64() / a.len().to_f64()
+}
+
+/// Without headphones the microphone hears the other side too. This drops a microphone turn when
+/// most of its words were heard in the computer's own sound at the same time.
+pub fn drop_echo(mic: Vec<Turn>, system: Vec<Turn>) -> Vec<Turn> {
+    let slack: u64 = 1500
+    let out: Vec<Turn> = []
+    for m in mic {
+        let near: Vec<str> = []
+        for s in system {
+            if s.start < m.end + slack && m.start < s.end + slack {
+                for w in words(s.text) { near.push(w.clone()) }
+            }
+        }
+        let mine = words(m.text)
+        // One or two words, like "yes", prove nothing: keep them.
+        if mine.len() >= 3 && overlap(mine, near) >= 0.7 { continue }
+        out.push(m.clone())
+    }
+    out
+}
+
+/// One conversation in order of time. Follow-on turns of the same person become one paragraph.
+pub fn conversation(mic: Vec<Turn>, system: Vec<Turn>) -> Vec<Turn> {
+    let all: Vec<Turn> = drop_echo(mic, system)
+    for s in system { all.push(s.clone()) }
+    all.sort_by { a, b => a.start.cmp(b.start) }
+    let out: Vec<Turn> = []
+    for t in all {
+        let text = t.text.trim()
+        if text.is_empty() { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].speaker == t.speaker && t.start <= out[n - 1].end + 4000 && out[n - 1].text.len() < 600 {
+            out[n - 1].text.push(" ")
+            out[n - 1].text.push(text)
+            out[n - 1].end = std.num.max(out[n - 1].end, t.end)
+            continue
+        }
+        out.push(Turn { start: t.start, end: t.end, speaker: t.speaker.clone(), text: text })
+    }
+    out
+}
+
+/// Two people talking at once give two spans over the same sound, and the same words twice. A
+/// short span that lies inside another one is dropped.
+pub fn drop_covered(spans: Vec<Span>, short: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for i in 0..spans.len() {
+        let s = spans[i]
+        let covered = false
+        if s.end - s.start < short {
+            for k in 0..spans.len() {
+                let o = spans[k]
+                if k != i && o.start <= s.start + 200 && o.end + 200 >= s.end && o.end - o.start > s.end - s.start { covered = true }
+            }
+        }
+        if !covered { out.push(s) }
+    }
+    out
+}

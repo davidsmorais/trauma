@@ -1,0 +1,83 @@
+namespace trauma.engine
+
+/// `llama-server` beside this program, from `TRAUMA_LLAMA`, or on the PATH.
+pub fn find_llama() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("TRAUMA_LLAMA") is .Some(p) { return p }
+    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    let near = std.path.join(std.path.join(here, "llama"), "llama-server")
+    if std.sys.Fs.exists(near) ?? false { near.clone() } else { "llama-server" }
+}
+
+/// A program that ends when this one does, also after a crash.
+pub fn tied(program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command("setpriv")
+    cmd.args = ["--pdeathsig", "TERM", "--", program.clone()]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd
+}
+
+/// Summarises with a local model. The model runs in `llama-server`, which listens on a private
+/// socket file and not on the network.
+fn summarise(job: Job, t: trauma.Transcript) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Trouble } {
+    if t.turns.is_empty() { return "" }
+    let file = need(job.home, job.settings.summary_model)?
+    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    let sock = std.path.join(run, "trauma-${std.sys.Process.pid()}.sock").clone()
+    let log = std.path.join(job.dir, "summary.log").clone()
+    report(job.dir, "Loading the summary model", 81)
+    let cmd = tied(find_llama(), [
+        "-m", file.clone(), "--host", sock.clone(), "-c", "16384", "-np", "1", "-t", "${job.threads}", "--jinja", "--no-webui"
+    ])
+    cmd.stdout = .File { path: log.clone() }
+    cmd.stderr = .MergeStdout
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .File { path: log.clone() }
+    options.stderr = .MergeStdout
+    let server = std.sys.spawn_io(cmd, options) catch { e => fail Trouble { text: "llama-server did not start (${io_text(e)})." } }
+    defer std.sys.IoChild.abort(move server)
+    defer std.sys.Fs.remove(sock) ?? ()
+
+    let ready = false
+    for _ in 0..600u64 {
+        if (server.try_wait() ?? .None).is_some() { break }
+        if curl(sock, ["http://localhost/health"], 5) is .Some(_) { ready = true; break }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    if !ready { fail Trouble { text: "The summary model did not load. See summary.log in ${job.dir}." } }
+
+    let parts = trauma.transcript_parts(t, 30_000)
+    if parts.len() == 1 {
+        report(job.dir, "Writing the summary", 86)
+        return ask(job, sock, trauma.final_prompt(parts[0], false))?
+    }
+    let notes = ""
+    for i in 0..parts.len() {
+        report(job.dir, "Writing the summary", 86 + 10 * i / parts.len())
+        notes.push(ask(job, sock, trauma.part_prompt(parts[i], i + 1, parts.len()))?)
+        notes.push("\n\n")
+    }
+    report(job.dir, "Writing the summary", 97)
+    // Very long meetings: keep the notes themselves inside what the model can read.
+    let end = notes.floor_char_boundary(std.num.min(notes.len(), 30_000))
+    ask(job, sock, trauma.final_prompt(notes[0..end].clone(), true))?
+}
+
+fn ask(job: Job, sock: str, prompt: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let body = std.path.join(job.dir, "request.json").clone()
+    std.sys.write_text(body, trauma.chat_request(prompt)) catch { e => fail Trouble { text: io_text(e) } }
+    defer std.sys.Fs.remove(body) ?? ()
+    let got = curl(sock, ["-H", "Content-Type: application/json", "--data-binary", "@$body", "http://localhost/v1/chat/completions"], 3600)
+    let .Some(raw) = got else { fail Trouble { text: "The summary model gave no answer. See summary.log in ${job.dir}." } }
+    let .Ok(reply) = (try std.json.decode<trauma.ChatReply>(raw)) else { fail Trouble { text: "The summary model gave an unreadable answer." } }
+    if reply.choices.is_empty() { fail Trouble { text: "The summary model gave an empty answer." } }
+    trauma.clean_answer(reply.choices[0].message.content)
+}
+
+fn curl(sock: str, args: Vec<str>, seconds: u64) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-sf", "--max-time", "$seconds", "--unix-socket", sock.clone()]
+    for a in args { cmd.args.push(a.clone()) }
+    let .Ok(out) = (try std.sys.Process.run_status(cmd)) else { return .None }
+    if out.status is .Code(0) { .Some(out.stdout.clone()) } else { .None }
+}

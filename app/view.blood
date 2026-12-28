@@ -1,0 +1,322 @@
+namespace trauma.app
+
+const SIDE: f32 = 272.0
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, loud: bool, move msg: Msg) {
+    let base = words(13.0, STRONG, bone())
+    let bg = if loud { blood() } else { flesh() }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 9.0), radius: 8.0, bg: .Some(bg), border_w: 1.0
+        border: .Some(if loud { fresh() } else { scar() })
+        hover_bg: .Some(if loud { ui.Color.mix_srgb(blood(), fresh(), 0.25) } else { scar() })
+        pressed_bg: .Some(dried()), ..base
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn text(mut v: ui.View<Msg>, key: str, t: str, s: ui.Style) {
+    let st = v.style(s)
+    v.text_box(key, t, .Fill, .Hug, st)
+}
+
+fn field(mut v: ui.View<Msg>, key: str, label: str, hint: str, value: str, send: (move str) -> Msg) {
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        if !label.is_empty() { text(mut v, "label", label, words(12.5, FIRM, ash())) }
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(11.0, 8.0), radius: 7.0, bg: .Some(ink()), border_w: 1.0, border: .Some(scar()), color: .Some(bone()), caret_ink: .Some(fresh())
+        })
+        v.field("input", hint, value, ui.FieldSpec { h: .Fixed(37.0), font: .Some(ui.Font.sized(13.0, BODY)), style: st }, send)
+    }
+}
+
+/// A checkbox the way a terminal would draw it.
+fn tick_box(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let base = words(13.0, BODY, bone())
+    let st = v.style(ui.Style { pad: ui.Insets.xy(4.0, 6.0), radius: 6.0, bg: .Some(slab()), hover_bg: .Some(flesh()), ..base })
+    v.button_box(key, if on { "[x] $label" } else { "[ ] $label" }, .Fill, .Hug, st, move msg)
+    v.describe_switch(on)
+}
+
+fn card(mut v: ui.View<Msg>, key: str, title: str, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(ui.Style { bg: .Some(slab()), radius: 12.0, border_w: 1.0, border: .Some(scar()), pad: ui.Insets.all(20.0) })
+    v.col(key, ui.Box { gap: 14.0, style: st }) { mut v =>
+        if !title.is_empty() {
+            text(mut v, "title", title, words(21.0, KINKY, bone()))
+            v.describe_heading()
+        }
+        body(mut v)
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let wide = v.width()
+    let root = v.style(ui.Style { bg: .Some(ink()), color: .Some(bone()) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        show(mut v, "drips", drip_field((wide / 3.0).to_u64() + 1, 26, s.frame), 3.0)
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            sidebar(s, mut v)
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 28.0, top: 4.0, right: 28.0, bottom: 28.0 } })
+            v.col("right", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            // Above the part that scrolls, so a problem is never out of sight.
+            if !s.trouble.is_empty() { notice(mut v, "trouble", "Complication: ${s.trouble}", true) }
+            if !s.news.is_empty() { notice(mut v, "news", s.news, false) }
+            // A key of its own for every screen, so each one starts at the top.
+            let place = match s.screen { .Theatre => "theatre", .Settings => "settings", .Case(i) => if i < s.cases.len() { s.cases[i].dir.clone() } else { "gone" } }
+            v.scroll(place, ui.Box { h: .Fill, gap: 18.0, style: pad }) { mut v =>
+                match s.screen {
+                    .Theatre => theatre(s, mut v, wide - SIDE - 56.0)
+                    .Case(i) => if i < s.cases.len() { case(s, i, mut v) }
+                    .Settings => settings(s, mut v)
+                }
+            }
+            }
+        }
+    }
+}
+
+fn notice(mut v: ui.View<Msg>, key: str, t: str, bad: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(if bad { dried() } else { flesh() }), radius: 9.0, border_w: 1.0, border: .Some(if bad { fresh() } else { scar() }), pad: ui.Insets.xy(15.0, 11.0)
+    })
+    let edge = v.style(ui.Style { pad: ui.Insets.xy(28.0, 0.0) })
+    v.col(key, ui.Box { style: edge }) { mut v =>
+        v.col("box", ui.Box { style: st }) { mut v =>
+            text(mut v, "text", t, words(13.0, FIRM, bone()))
+            v.describe_live_polite()
+        }
+    }
+}
+
+fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 20.0 } })
+    v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 10.0, style: st }) { mut v =>
+        text(mut v, "name", "TRAUMA", words(36.0, KINKY, fresh()))
+        text(mut v, "tag", TAGLINE, words(13.0, KINKY_SLANT, ash()))
+        v.spacer("s1", .Fill, .Fixed(4.0))
+        link(mut v, "theatre", "Operating theatre", s.screen is .Theatre, .Go(.Theatre))
+        link(mut v, "settings", "Settings", s.screen is .Settings, .Go(.Settings))
+        v.spacer("s2", .Fill, .Fixed(6.0))
+        text(mut v, "morgue", "THE MORGUE", words(11.5, HEAVY, ash()))
+        if s.cases.is_empty() { text(mut v, "none", "All drawers empty.", words(13.0, KINKY_SLANT, ash())) }
+        v.scroll("cases", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..s.cases.len() {
+                let c = s.cases[i]
+                let on = s.screen is .Case(k) && k == i
+                let st = v.style(ui.Style {
+                    pad: ui.Insets.xy(11.0, 8.0), radius: 8.0, bg: .Some(if on { flesh() } else { ink() }), hover_bg: .Some(flesh()), pressed_bg: .Some(scar())
+                    border_w: 1.0, border: .Some(if on { blood() } else { ink() })
+                })
+                v.col_ix(i, ui.Box { gap: 2.0, style: st }) { mut v =>
+                    v.on_click(.Go(.Case(i)))
+                    text(mut v, "t", c.meeting.shown_title(), words(13.0, FIRM, bone()))
+                    let when = std.time.format_civil(c.meeting.local(), "%d %b, %H:%M")
+                    let state = if s.busy_with(c.dir) { "on the table" } else if finished(c) { verdict(c.meeting.seconds) } else { "unfinished" }
+                    text(mut v, "d", "$when · $state", words(12.0, BODY, ash()))
+                }
+            }
+        }
+    }
+}
+
+fn link(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let base = words(14.5, if on { STRONG } else { BODY }, bone())
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 8.0), radius: 8.0, bg: .Some(if on { dried() } else { ink() }), hover_bg: .Some(if on { dried() } else { flesh() }), ..base
+    })
+    v.button_box(key, label, .Fill, .Hug, st, move msg)
+}
+
+fn theatre(s: State, mut v: ui.View<Msg>, room: f32) {
+    let w = std.num.clamp(room - 42.0, 240.0, 900.0)
+    for r in s.recording {
+        card(mut v, "live", "Bleeding out: ${trauma.clock(r.seconds * 1000)}") { mut v =>
+            text(mut v, "line", bedside(r.seconds), words(14.0, KINKY_SLANT, ash()))
+            text(mut v, "l1", "You (microphone)", words(12.5, FIRM, ash()))
+            show(mut v, "m1", level_field(r.mic, (w / 3.0).to_u64(), 29), 3.0)
+            text(mut v, "l2", "Them (computer sound)", words(12.5, FIRM, ash()))
+            show(mut v, "m2", level_field(r.system, (w / 3.0).to_u64(), 29), 3.0)
+            if r.seconds >= 15 && !r.mic_alive { text(mut v, "w1", "No pulse on your microphone. Is it muted, or is another one the default?", words(13.0, FIRM, fresh())) }
+            if r.seconds >= 15 && !r.system_alive { text(mut v, "w2", "No pulse from the computer yet. That's fine if nobody has spoken.", words(13.0, FIRM, ash())) }
+            button(mut v, "stop", STOP, true, .Stop)
+        }
+        return
+    }
+    card(mut v, "start", "Ready to operate") { mut v =>
+        text(mut v, "hint", RECORD_HINT, words(12.5, BODY, ash()))
+        button(mut v, "record", RECORD, true, .Record)
+        if !s.ready() { text(mut v, "models", "Some donor organs are missing. You can record now and finish the operation after downloading them under Settings.", words(12.5, BODY, ash())) }
+    }
+    let empty = s.cases.is_empty()
+    card(mut v, "heart", if empty { EMPTY_TITLE } else { STILL_ALIVE }) { mut v =>
+        text(mut v, "t", if empty { EMPTY_TEXT } else { bodies(s.cases.len()) }, words(14.0, KINKY_SLANT, ash()))
+        show(mut v, "beat", heart_field((w / 4.0).to_u64(), 74, s.frame), 4.0)
+        v.describe_image("")
+    }
+}
+
+fn case(s: State, i: u64, mut v: ui.View<Msg>) {
+    let c = s.cases[i]
+    let busy = s.busy_with(c.dir)
+    card(mut v, "head", "") { mut v =>
+        if finished(c) {
+            v.row("stain", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
+                show(mut v, "stain", stain_field(c.meeting.started.to_u64(), harm(c.meeting.seconds), 62, 32), 3.0)
+                v.describe_image("")
+                v.col("verdict", ui.Box { gap: 3.0 }) { mut v =>
+                    text(mut v, "v", verdict(c.meeting.seconds), words(28.0, KINKY, fresh()))
+                    text(mut v, "l", "${trauma.clock(c.meeting.seconds * 1000)} on the table", words(12.5, BODY, ash()))
+                }
+            }
+        }
+        field(mut v, "title", "Name of the deceased", "What was this meeting?", c.meeting.title) { move t => .Title(move t) }
+        text(mut v, "facts", "${std.time.format_civil(c.meeting.local(), "%A %d %B %Y, %H:%M")}", words(12.5, BODY, ash()))
+        if busy {
+            text(mut v, "stage", "${stage(c.status.stage)} (${c.status.percent}%)", words(16.0, KINKY_FIRM, bone()))
+            show(mut v, "bar", tube_field(c.status.percent, 200, 6, s.frame), 3.0)
+        } else {
+            if !c.status.error.is_empty() { text(mut v, "error", c.status.error, words(13.0, FIRM, fresh())) }
+            v.row("do", ui.Box { gap: 10.0 }) { mut v =>
+                if finished(c) {
+                    button(mut v, "save", "Stitch it up", s.dirty, .Save)
+                    button(mut v, "open", "Open the note", false, .OpenNote)
+                }
+                if !finished(c) || !c.status.error.is_empty() { button(mut v, "again", "Operate again", !finished(c), .Again) }
+                button(mut v, "delete", "Cremate", false, .AskDelete)
+            }
+            if s.asking {
+                text(mut v, "ask", DELETE_ASK, words(13.0, FIRM, bone()))
+                v.row("sure", ui.Box { gap: 10.0 }) { mut v =>
+                    button(mut v, "yes", "Delete for good", true, .Delete)
+                    button(mut v, "no", "Keep it", false, .KeepIt)
+                }
+            }
+            if !c.meeting.note_path.is_empty() { text(mut v, "path", "Buried at ${c.meeting.note_path}", words(12.0, BODY, ash())) }
+        }
+    }
+    if !busy { people(s, c, mut v) }
+    if !c.summary.trim().is_empty() {
+        card(mut v, "summary", "Cause of death") { mut v => markdown(mut v, trauma.named_summary(c.summary, c.meeting, c.transcript, s.settings.my_name)) }
+    }
+    if finished(c) {
+        card(mut v, "transcript", "Last words") { mut v =>
+            if c.transcript.turns.is_empty() { text(mut v, "none", NO_SPEECH, words(14.0, KINKY_SLANT, ash())) }
+            for k in 0..c.transcript.turns.len() {
+                let t = c.transcript.turns[k]
+                v.col_ix(k, ui.Box { gap: 3.0 }) { mut v =>
+                    let who = trauma.display_name(t.speaker, c.meeting, c.transcript, s.settings.my_name)
+                    text(mut v, "who", "$who · ${trauma.clock(t.start)}", words(12.5, STRONG, if t.speaker == trauma.YOU { bone() } else { fresh() }))
+                    text(mut v, "said", t.text, words(13.5, BODY, bone()))
+                }
+            }
+        }
+    }
+}
+
+fn people(s: State, c: Case, mut v: ui.View<Msg>) {
+    card(mut v, "people", "Witnesses") { mut v =>
+        field(mut v, "invited", "Who was invited (separate names with commas)", "e.g. Ana, Rui", c.meeting.attendees) { move t => .Attendees(move t) }
+        v.row("cal", ui.Box {}) { mut v => button(mut v, "find", "Ask the calendar", false, .FindEvents) }
+        for k in 0..std.num.min(s.events.len(), 8) {
+            let e = s.events[k]
+            v.row_at("event", k, ui.Box {}) { mut v =>
+                button(mut v, "use", "${trauma.clock(e.minute * 1000)} ${e.title} (${e.people.len()} people)", false, .UseEvent(k))
+            }
+        }
+        let free = unclaimed(c, s.settings.my_name)
+        for k in 0..c.transcript.speakers.len() {
+            let sp = c.transcript.speakers[k]
+            if sp.label == trauma.YOU { continue }
+            let given = ""
+            for n in c.meeting.names { if n.label == sp.label { given = n.name.clone() } }
+            let name = trauma.display_name(sp.label, c.meeting, c.transcript, s.settings.my_name)
+            let label = if sp.match_name.is_empty() { sp.label.clone() } else { "${sp.label}, sounds like ${sp.match_name} (${(sp.match_score * 100.0).to_u64()}% alike)" }
+            v.col_ix(k, ui.Box { gap: 8.0 }) { mut v =>
+                field(mut v, "name", label, if sp.match_name.is_empty() { "Who is this?" } else { sp.match_name }, given) { move t => .Name { label: sp.label.clone(), name: move t } }
+                v.row("pick", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    if name == sp.label { for j in 0..free.len() { v.row_ix(j, ui.Box { w: .Hug }) { mut v => button(mut v, "who", free[j], false, .Name { label: sp.label.clone(), name: free[j].clone() }) } } }
+                    else if !sp.voice.is_empty() {
+                        let known = knows(s.book, name)
+                        button(mut v, "keep", if known { "Forget ${name}'s voice" } else { "Remember ${name}'s voice" }, false, .Remember(sp.label.clone()))
+                    }
+                }
+            }
+        }
+        if c.transcript.speakers.len() > 0 {
+            text(mut v, "consent", "Remembering a voice saves a voiceprint on this computer, so ask that person first. You can delete it at any time in Settings.", words(12.0, BODY, ash()))
+        }
+    }
+}
+
+/// Headings, bullets and paragraphs, which is all the summary uses.
+fn markdown(mut v: ui.View<Msg>, md: str) {
+    let lines = md.lines()
+    for k in 0..lines.len() {
+        let line = lines[k].trim()
+        if line.is_empty() { continue }
+        v.col_ix(k, ui.Box {}) { mut v =>
+            if line.starts_with("#") { text(mut v, "h", line.replace("#", "").trim(), words(16.0, KINKY_FIRM, fresh())) }
+            else { text(mut v, "p", line.replace("**", "").replace("- [ ] ", "☐ ").replace("- ", "• "), words(13.5, BODY, bone())) }
+        }
+    }
+}
+
+fn settings(s: State, mut v: ui.View<Msg>) {
+    card(mut v, "notes", "Where the bodies are buried") { mut v =>
+        field(mut v, "dir", "Folder for the meeting notes", "e.g. ~/Documents/Trauma", s.settings.notes_dir) { move t => .NotesDir(move t) }
+        field(mut v, "me", "Your name, as it should appear in the notes", "e.g. David", s.settings.my_name) { move t => .MyName(move t) }
+        field(mut v, "ics", "Calendar file (.ics) to find who was invited. Optional.", "e.g. ~/calendar.ics", s.settings.calendar) { move t => .Calendar(move t) }
+        v.row("save", ui.Box {}) { mut v => button(mut v, "save", "Suture settings", s.dirty, .SaveSettings) }
+        tick_box(mut v, "audio", "Keep the audio after transcribing", s.settings.keep_audio, .KeepAudio)
+        tick_box(mut v, "still", "Let it bleed (moving pictures)", s.settings.animate, .Animate)
+    }
+    card(mut v, "organs", "Donor organs") { mut v =>
+        text(mut v, "why", "The models that do the work. They run on this computer, and nothing you say leaves it.", words(12.5, BODY, ash()))
+        if !s.ready() { v.row("all", ui.Box {}) { mut v => button(mut v, "all", "Harvest everything I need", true, .GetAll) } }
+        for use_for in [trauma.Use.Speech, trauma.Use.Speakers, trauma.Use.Summary] {
+            let (key, title) = match use_for {
+                .Speech => ("speech", "Ears: turns sound into text")
+                .Speakers => ("speakers", "Nose: sniffs out who is who")
+                .Summary => ("summary", "Brain: writes the summary")
+            }
+            v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+                text(mut v, "title", title, words(16.0, KINKY_FIRM, fresh()))
+                for m in trauma.catalog() { if m.use_for == use_for { organ(s, m, mut v) } }
+                if use_for is .Summary {
+                    let none = s.settings.summary_model.is_empty()
+                    v.row("none", ui.Box {}) { mut v => button(mut v, "none", if none { "Brainless: no summaries" } else { "Go brainless (no summaries)" }, none, .Summary("")) }
+                }
+            }
+        }
+    }
+    card(mut v, "voices", "Voices on file") { mut v =>
+        if s.book.voices.is_empty() { text(mut v, "none", "Nobody. The dead tell no tales.", words(14.0, KINKY_SLANT, ash())) }
+        for k in 0..s.book.voices.len() {
+            v.row_ix(k, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                text(mut v, "name", s.book.voices[k].name, words(13.5, BODY, bone()))
+                button(mut v, "forget", "Delete voiceprint", false, .Forget(s.book.voices[k].name.clone()))
+            }
+        }
+    }
+}
+
+fn organ(s: State, m: trauma.Model, mut v: ui.View<Msg>) {
+    v.row(m.id, ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+        v.col("about", ui.Box { gap: 2.0 }) { mut v =>
+            text(mut v, "t", "${m.title} · ${trauma.size_text(m.bytes)}", words(13.0, FIRM, bone()))
+            text(mut v, "d", m.detail, words(12.5, BODY, ash()))
+        }
+        let coming = s.fetching.len() > 0 && s.fetching[0].what == m.id
+        let chosen = s.settings.speech_model == m.id || s.settings.summary_model == m.id
+        if coming { label(mut v, "${stage(s.fetch_status.stage)} ${s.fetch_status.percent}%") }
+        else if s.wanted.contains(m.id) { label(mut v, "Waiting for a donor") }
+        else if !s.has(m.id) { button(mut v, "get", "Transplant", false, .Get(m.id.clone())) }
+        else if m.use_for is .Speakers || chosen { label(mut v, if chosen { "✓ In use" } else { "✓ Transplanted" }) }
+        else if m.use_for is .Speech { button(mut v, "use", "Use this one", false, .Speech(m.id.clone())) }
+        else { button(mut v, "use", "Use this one", false, .Summary(m.id.clone())) }
+    }
+}
+
+fn label(mut v: ui.View<Msg>, t: str) {
+    let st = v.style(words(13.0, STRONG, ash()))
+    v.text("state", t, st)
+}

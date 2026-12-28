@@ -1,0 +1,7 @@
+/// Everything Trauma decides, without audio, models or a window.
+Package {
+    name: "trauma_core"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs]
+}

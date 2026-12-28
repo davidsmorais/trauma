@@ -1,0 +1,136 @@
+namespace trauma.app
+
+enum Msg {
+    Tick
+    Go(Screen)
+    Record
+    Stop
+    Title(str)
+    Attendees(str)
+    Name { label: str, name: str }
+    Remember(str)
+    Save
+    OpenNote
+    Again
+    AskDelete
+    Delete
+    KeepIt
+    FindEvents
+    UseEvent(u64)
+    Get(str)
+    GetAll
+    NotesDir(str)
+    MyName(str)
+    Calendar(str)
+    Speech(str)
+    Summary(str)
+    KeepAudio
+    Animate
+    SaveSettings
+    Forget(str)
+}
+
+@derive(Copy, Eq) enum Screen { Theatre, Case(u64), Settings }
+
+/// One meeting as it is on disk.
+struct Case {
+    dir: str
+    meeting: trauma.Meeting
+    status: trauma.Status = trauma.Status {}
+    transcript: trauma.Transcript = trauma.Transcript {}
+    summary: str = ""
+}
+
+struct Recording {
+    dir: str
+    since: u64
+    seconds: u64 = 0
+    mic: Vec<f32> = []
+    system: Vec<f32> = []
+    /// Whether each track has had any sound yet.
+    mic_alive: bool = false
+    system_alive: bool = false
+    /// Process ids of the two recorders.
+    kids: Vec<u32> = []
+}
+
+/// A run of `trauma-engine`.
+struct Work { what: str, pid: u32 }
+
+struct State {
+    home: trauma.Home
+    settings: trauma.Settings
+    engine: str
+    screen: Screen = .Theatre
+    cases: Vec<Case> = []
+    book: trauma.VoiceBook = trauma.VoiceBook {}
+    installed: Vec<str> = []
+    /// None or one of each: a list, because its element can be changed in place.
+    recording: Vec<Recording> = []
+    /// One recording is worked on at a time, and one model is fetched at a time.
+    waiting: Vec<str> = []
+    work: Vec<Work> = []
+    wanted: Vec<str> = []
+    fetching: Vec<Work> = []
+    fetch_status: trauma.Status = trauma.Status {}
+    /// The picture being shown, and turns of the clock since the start.
+    frame: u64 = 0
+    turns: u64 = 0
+    ticking: bool = false
+    dirty: bool = false
+    asking: bool = false
+    events: Vec<trauma.Event> = []
+    news: str = ""
+    trouble: str = ""
+}
+
+fn State.has(s: State, id: str) -> bool { s.installed.contains(id) }
+
+fn State.ready(s: State) -> bool {
+    for id in trauma.needed(s.settings) { if !s.has(id) { return false } }
+    true
+}
+
+/// Still in the queue or being worked on.
+fn State.busy_with(s: State, dir: str) -> bool {
+    for w in s.work { if w.what == dir { return true } }
+    s.waiting.contains(dir)
+}
+
+fn finished(c: Case) -> bool { c.status.stage == "Done" }
+
+/// How loud the end of a track is, from 0 to 1. The square root makes quiet speech visible.
+fn level(raw: [u8]) -> f32 {
+    let peak: i32 = 0
+    for i in 0..raw.len() / 2 {
+        let u = raw[i * 2].to_i32() + raw[i * 2 + 1].to_i32() * 256
+        let x = if u >= 32768 { 65536 - u } else { u }
+        peak = std.num.max(peak, x)
+    }
+    std.num.min((peak.to_f32() / 32768.0).sqrt(), 1.0)
+}
+
+fn push_level(mut levels: Vec<f32>, x: f32) {
+    levels.push(x)
+    if levels.len() > LEVELS { levels = levels.slice(levels.len() - LEVELS, levels.len()) }
+}
+
+/// The invited people who have no voice yet, for the quick-pick buttons.
+fn unclaimed(c: Case, my_name: str) -> Vec<str> {
+    let taken: Vec<str> = []
+    for sp in c.transcript.speakers { taken.push(trauma.display_name(sp.label, c.meeting, c.transcript, my_name)) }
+    let out: Vec<str> = []
+    let me = my_name.trim()
+    for raw in c.meeting.attendees.split(",") {
+        let who = raw.trim()
+        if !who.is_empty() && !taken.contains(who) && !(who == me || (!me.is_empty() && who.starts_with("$me "))) && !out.contains(who) && out.len() < 5 { out.push(who.clone()) }
+    }
+    out
+}
+
+fn set_name(mut m: trauma.Meeting, label: str, name: str) {
+    for i in 0..m.names.len() {
+        if m.names[i].label == label { m.names[i].name = name.clone(); return }
+    }
+    m.names.push(trauma.Named { label: label.clone(), name: name.clone() })
+}

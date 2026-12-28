@@ -1,0 +1,211 @@
+namespace trauma.app
+
+// Everything Trauma draws is pixels: a grid of blood density, turned into four inks by ordered
+// dithering. 0 is nothing, 1 dried blood, 2 wet blood, 3 a fresh highlight, and values between
+// two inks become a pattern of both.
+
+/// The 8x8 Bayer matrix.
+const BAYER: [u8; 64] = [
+    0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22
+    3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
+]
+
+struct Field { w: u64, h: u64, d: Vec<f32> }
+
+fn Field.new(w: u64, h: u64) -> Field { Field { w, h, d: Vec.filled<f32>(w * h, 0.0) } }
+
+/// Raises a cell to `v`; blood does not get thinner where two shapes meet.
+fn Field.put(mut f: Field, x: i64, y: i64, v: f32) {
+    if x < 0 || y < 0 || x >= f.w.to_i64() || y >= f.h.to_i64() { return }
+    let at = y.to_u64() * f.w + x.to_u64()
+    if v > f.d[at] { f.d[at] = v }
+}
+
+/// The ink of a cell, from 0 (none) to 3.
+fn ink_of(d: f32, x: u64, y: u64) -> u64 {
+    let limit = (BAYER[(y % 8) * 8 + x % 8].to_f32() + 0.5) / 64.0
+    let whole = std.num.clamp(d, 0.0, 3.0).to_u64()
+    if whole >= 3 { return 3 }
+    whole + (if std.num.max(d, 0.0) - whole.to_f32() > limit { 1 } else { 0 })
+}
+
+/// A shaded ball: brightest up and to the left, thinning out at the rim.
+fn Field.ball(mut f: Field, cx: f32, cy: f32, r: f32, peak: f32) {
+    if r <= 0.0 { return }
+    let reach = r.to_i64() + 1
+    for y in cy.to_i64() - reach..cy.to_i64() + reach + 1 {
+        for x in cx.to_i64() - reach..cx.to_i64() + reach + 1 {
+            let dx = (x.to_f32() - cx) / r
+            let dy = (y.to_f32() - cy) / r
+            if dx * dx + dy * dy > 1.0 { continue }
+            let lit = ((dx + 0.35) * (dx + 0.35) + (dy + 0.4) * (dy + 0.4)).sqrt()
+            f.put(x, y, std.num.max(peak - lit * 1.25, 1.05))
+        }
+    }
+}
+
+/// Draws the field with square pixels of `px` points. Neighbours of one ink share a rectangle.
+fn show(mut v: ui.View<Msg>, key: str, f: Field, px: f32) {
+    let inks: [ui.Color; 4] = [ink(), dried(), blood(), fresh()]
+    let out: Vec<ui.engine.TriInst> = Vec.with_capacity<ui.engine.TriInst>(4096)
+    for y in 0..f.h {
+        let x: u64 = 0
+        while x < f.w {
+            let k = ink_of(f.d[y * f.w + x], x, y)
+            let from = x
+            x += 1
+            while x < f.w && ink_of(f.d[y * f.w + x], x, y) == k { x += 1 }
+            if k == 0 { continue }
+            let l = from.to_f32() * px
+            let r = x.to_f32() * px
+            let t = y.to_f32() * px
+            let b = t + px
+            out.push(ui.engine.tri_solid(l, t, r, t, l, b, inks[k], 1.0, ui.engine.NO_CLIP, 0))
+            out.push(ui.engine.tri_solid(r, t, r, b, l, b, inks[k], 1.0, ui.engine.NO_CLIP, 0))
+        }
+    }
+    v.col(key, ui.Box { w: .Fixed(f.w.to_f32() * px), h: .Fixed(f.h.to_f32() * px) }) { mut v => v.tris(out.view_of()) }
+}
+
+/// Frames in a second. Slow on purpose: it should look like an old game, and cost little.
+const FPS: u64 = 8
+
+/// A steady pseudo-random number from 0 to 1.
+@overflow(wrap)
+fn chance(seed: u64, n: u64) -> f32 {
+    let h = (seed ^ (n * 0x9e37_79b9_7f4a_7c15)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 29)) * 0x94d0_49bb_1331_11eb
+    ((h >> 40) & 0xffff).to_f32() / 65536.0
+}
+
+/// The top edge of the window. Every run swells, lets a drop go and draws back, in its own time.
+fn drip_field(w: u64, h: u64, frame: u64) -> Field {
+    let f = Field.new(w, h)
+    for x in 0..w {
+        let wave = ((x.to_f32() * 0.11).sin() + (x.to_f32() * 0.037 + frame.to_f32() * 0.05).sin()) * 0.8
+        let deep = 3.6 + wave
+        for y in 0..7u64 {
+            let below = y.to_f32() - deep
+            f.put(x.to_i64(), y.to_i64(), if below < 0.0 { 2.0 } else { 2.0 - below * 1.1 })
+        }
+    }
+    let x: f32 = 5.0
+    let i: u64 = 0
+    while x < w.to_f32() {
+        let r = 1.3 + chance(7, i) * 1.4
+        let room = h.to_f32()
+        let rest = 7.0 + chance(11, i) * room * 0.45
+        let span = 48 + (chance(13, i) * 90.0).to_u64()
+        let at = ((frame + (chance(17, i) * 137.0).to_u64()) % span).to_f32() / span.to_f32()
+        // Grow for most of the time, then let go.
+        let long = if at < 0.75 { rest * (0.55 + at / 0.75 * 0.75) } else { rest * (1.3 - (at - 0.75) * 3.0) }
+        for y in 0..long.to_u64() + 1 {
+            let t = y.to_f32() / std.num.max(long, 1.0)
+            let half = r * (0.42 + (1.0 - t) * (1.0 - t) * 1.6)
+            let reach = half.to_i64() + 1
+            for dx in -reach..reach + 1 {
+                let off = dx.to_f32().abs() / half
+                if off <= 1.0 { f.put(x.to_i64() + dx, y.to_i64(), 2.15 - off * 0.8) }
+            }
+        }
+        f.ball(x, long, r * 1.25, 3.1)
+        if at >= 0.75 {
+            let fall = (at - 0.75) * 4.0
+            f.ball(x, rest * 1.3 + fall * fall * room, r * 1.05, 3.0)
+        }
+        x += 8.0 + chance(19, i) * 11.0
+        i += 1
+    }
+    f
+}
+
+/// How swollen the heart is: two quick beats, then a rest.
+fn beat(frame: u64) -> f32 {
+    match frame % 9 { 0 => 1.0, 1 => 0.45, 2 => 0.75, 3 => 0.3, 4 => 0.1, _ => 0.0 }
+}
+
+/// A heart in the dark. The glow around it spreads with every beat.
+fn heart_field(w: u64, h: u64, frame: u64) -> Field {
+    let f = Field.new(w, h)
+    let b = beat(frame)
+    let cx = w.to_f32() / 2.0
+    let cy = h.to_f32() * 0.44
+    let size = h.to_f32() * (0.29 + b * 0.035)
+    let halo = h.to_f32() * (0.66 + b * 0.2)
+    for y in 0..h {
+        for x in 0..w {
+            let px = (x.to_f32() - cx) / size
+            let py = (cy - y.to_f32()) / size
+            let k = px * px + py * py - 1.0
+            if k * k * k - px * px * py * py * py <= 0.0 {
+                let lit = ((px + 0.45) * (px + 0.45) + (py - 0.5) * (py - 0.5)).sqrt()
+                f.put(x.to_i64(), y.to_i64(), std.num.max(3.0 + b * 0.35 - lit * 1.15, 0.85))
+            } else {
+                let far = ((x.to_f32() - cx) * (x.to_f32() - cx) * 0.55 + (y.to_f32() - cy) * (y.to_f32() - cy)).sqrt() / halo
+                if far < 1.0 { f.put(x.to_i64(), y.to_i64(), (1.0 - far) * (0.42 + b * 0.16)) }
+            }
+        }
+    }
+    // It leaks from the tip.
+    let tip = cy + size * 0.98
+    let at = (frame % 27).to_f32() / 27.0
+    f.ball(cx, tip + at * at * (h.to_f32() - tip + 4.0), 1.9, 3.0)
+    f
+}
+
+/// Sound levels as blood: solid in the middle, spraying out where it is loud.
+fn level_field(levels: Vec<f32>, w: u64, h: u64) -> Field {
+    let f = Field.new(w, h)
+    let mid = h.to_f32() / 2.0
+    for x in 0..w {
+        let back = (w - 1 - x) * LEVELS / w
+        let x_level: f32 = if back < levels.len() { levels[levels.len() - 1 - back] } else { 0.0 }
+        let half = 0.6 + x_level * (mid - 1.0)
+        for y in 0..h {
+            let off = (y.to_f32() + 0.5 - mid).abs() / half
+            if off <= 1.0 { f.put(x.to_i64(), y.to_i64(), 2.9 - off * 2.5) }
+        }
+    }
+    f
+}
+
+/// A tube that fills up. The front sloshes, so it is clear that something is still happening.
+fn tube_field(percent: u64, w: u64, h: u64, frame: u64) -> Field {
+    let f = Field.new(w, h)
+    let full = percent.to_f32() / 100.0 * w.to_f32()
+    for y in 0..h {
+        let slosh = (y.to_f32() * 0.8 + frame.to_f32() * 0.7).sin() * 2.0
+        for x in 0..w {
+            let past = x.to_f32() - full - slosh
+            let shine: f32 = if y == 1 { 0.7 } else { 0.0 }
+            let d: f32 = if percent > 0 && past < 0.0 { std.num.min(2.0 + shine, 1.0 - past * 0.14 + shine) } else { 0.22 }
+            f.put(x.to_i64(), y.to_i64(), d)
+        }
+    }
+    f
+}
+
+/// The stain a meeting leaves. `harm` runs from 0 to 1; the shape belongs to the meeting.
+fn stain_field(seed: u64, harm: f32, w: u64, h: u64) -> Field {
+    let f = Field.new(w, h)
+    let cx = w.to_f32() * 0.4
+    let cy = h.to_f32() * 0.42
+    let size = h.to_f32() * (0.09 + harm * 0.25)
+    f.ball(cx, cy, size, 2.8)
+    for i in 0..(4.0 + harm * 8.0).to_u64() {
+        let turn = chance(seed, i) * 6.283
+        f.ball(cx + turn.cos() * size * 0.8, cy + turn.sin() * size * 0.7, size * (0.3 + chance(seed, i + 40) * 0.4), 2.3)
+    }
+    for i in 0..(3.0 + harm * 34.0).to_u64() {
+        let turn = (chance(seed, i + 80) - 0.5) * 3.6
+        let far = size * (1.3 + chance(seed, i + 120) * (1.5 + harm * 2.6))
+        f.ball(cx + turn.cos() * far * 1.3, cy + turn.sin() * far * 0.8, 0.8 + chance(seed, i + 160) * (0.7 + harm * 1.7), 2.4)
+    }
+    for i in 0..(1.0 + harm * 5.0).to_u64() {
+        let x = cx + (chance(seed, i + 200) - 0.5) * size * 1.5
+        let long = size * (0.7 + chance(seed, i + 220) * 1.5)
+        for y in 0..long.to_u64() { f.ball(x, cy + y.to_f32(), 1.1, 2.0) }
+        f.ball(x, cy + long, 1.7, 2.9)
+    }
+    f
+}
