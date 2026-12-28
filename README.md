@@ -1,19 +1,43 @@
-# Trauma
+<p align="center">
+  <img src="assets/logo.png" alt="Trauma, in dripping dithered letters" width="760">
+</p>
+
+<p align="center"><em>Meetings leave marks. We keep the records.</em></p>
 
 A meeting recorder for Linux, written in [Blood](https://github.com/anomalyco/blood). It records your microphone and your computer's sound, works out who said what, writes a summary, and saves everything as Markdown in a folder you choose.
 
 It all runs on your computer. The network is only used to download models.
 
+<p align="center">
+  <img src="assets/readme/theatre.gif" alt="The main window: a button to start recording above a beating, dithered heart, with blood dripping from the top edge" width="820">
+</p>
+
+**Status:** early. Recording, transcription and speaker names have been tested on a virtual sound card and display, not yet in real calls. Summaries have not been tested with the real models.
+
+## What it looks like
+
+| | |
+|---|---|
+| ![Recording screen with a waveform for the microphone and one for the computer's sound](assets/readme/recording.png) | ![Speaker list with buttons to pick a name from the people invited](assets/readme/speakers.png) |
+| **Recording.** You and everyone else, on separate tracks. | **Witnesses.** Match the voices to the people invited. |
+| ![Transcript with a name and time above every paragraph](assets/readme/transcript.png) | ![Settings with the models to download, listed as donor organs](assets/readme/models.png) |
+| **Last words.** Who said what, and when. | **Donor organs.** The models, downloaded from inside the app. |
+
+The people and meetings in the pictures are invented.
+
 ## Install
 
-Unpack the ready-made version and run `./install.sh`. It copies Trauma to `~/.local/opt/trauma` and adds it to your applications.
+There is no ready-made download yet, so build it first. That takes [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang 19 or newer, `unzip`, and the development packages of the libraries below.
+
+```sh
+./build.sh     # fetches the engines and builds into dist/; asks for sudo once
+./install.sh   # copies it to ~/.local/opt/trauma and adds it to your applications
+```
 
 **Needs:** x86-64 from about 2013 on, glibc 2.38 or newer (Garuda, Pop!_OS 24.04), a Vulkan driver, PipeWire with `pipewire-pulse` or PulseAudio, and:
 
 - Garuda: `sudo pacman -S --needed libpulse util-linux curl bzip2 xdg-utils wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 vulkan-icd-loader`
 - Pop!_OS: `sudo apt install pulseaudio-utils util-linux curl bzip2 xdg-utils libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1 libgomp1`
-
-To build it yourself, install Blood 0.0.26 and run `./build.sh`.
 
 ## Use
 
@@ -55,10 +79,33 @@ The calendar reader understands single events and daily or weekly repeats. It do
 
 Test with `blood test core app`. Blood is pre-alpha and changes without notice, so `workspace.blood` pins 0.0.26.
 
+The logo is drawn by `assets/logo.py`, with the same dithering as the app.
+
 ## Made with
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT)
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT)
 - [wgpu-native](https://github.com/gfx-rs/wgpu-native) (MIT or Apache-2.0)
-- [OpenMono and OpenMono Kinky](https://openmono.com) (SIL Open Font License 1.1, in `fonts/OFL.txt`)
+- [OpenMono and OpenMono Kinky](https://openmono.com) (SIL Open Font License 1.1, in `assets/fonts/OFL.txt`)
 - Models, downloaded separately: NVIDIA Parakeet v3 and TitaNet, OpenAI Whisper, pyannote segmentation, Silero VAD and Qwen3. Each has its own licence. Check them before you sell anything built on this.
+
+```text
+@@@@@@@@@@@@    @@@@@@@@            @@@@        @@@      @@@    @@@      @@@@       @@@@
+%%%%%%%%%%%%    %%%%%%%%%%%        %%%%%        %%%      %%%    %%%%     %%%%       %%%%%
+    %%%         %%%    %%%%        %%%%%%       %%%      %%%    %%%%%   %%%%%      %%%%%%
+    %%%         %%%     %%%       #%%%%%%       %%%      %%%    %%%%%  #%%%%%      %%% %%%
+    ###         ###    ####       ###  ###      ###      ###    ###### ## ###     #### ###
+    ###         ###########      *###  ###      ###      ###    ### ##### ###     ###   ###
+    ***         **********       **********     ***      ***    ***  ***  ***    **********
+    ***         ***     ***     ***********     ***      ***    ***       ***    ***********
+    +++         +++     +++     +++     ++++    ++++++++++++    +++       +++   ++++     +++
+   =+*+=        +++   =++*++=  ++*+      +++   =+*++*++*++*+  =+*++       ++*+=+*++      +*++
+    =*=                 *#=     =*=             =*=+*+=*==*=    *          +*+ =*=        *
+    =*=                  =      =*=             =*==*=##+ *     *          =*=  *         *
+     *                           *               *  *  =  *    ##=          *   *         #
+     *                           *               *  *     *                 *  ##+        +
+    ##+                          *               *  *     *                 *  **=
+    ##+                          *               * ##+   ##=                *
+                                ##=             ##+++=   ++:               ##+
+                                ++:              =                          :
+```
