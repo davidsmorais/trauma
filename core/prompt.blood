@@ -22,13 +22,39 @@ priv const RULES: str = "Use only what was said. Never guess names, dates, numbe
 
 pub const SYSTEM_PROMPT: str = "You write clear, short meeting notes from transcripts made by speech recognition, which can contain mistakes."
 
-pub fn final_prompt(body: str, from_parts: bool) -> str {
-    let what = if from_parts { "notes on the consecutive parts of one meeting" } else { "the transcript of a meeting" }
-    "Below are $what. Write the meeting notes in Markdown with these sections, and leave out a section that would be empty:\n\n## Summary\n(2 to 5 sentences)\n\n## Decisions\n(bullets)\n\n## Action items\n(bullets such as \"- [ ] Speaker 1: send the report by Friday\")\n\n## Open questions\n(bullets)\n\nTranslate the headings if you write in Portuguese. $RULES\n\n<meeting>\n$body\n</meeting>"
+/// What the settings add to every request for a whole summary.
+pub fn wishes(s: Settings) -> str {
+    let out = dictionary_note(s.dictionary)
+    let rules = s.summary_rules.trim()
+    if !rules.is_empty() { out.push("\n\nThe reader asked for the notes to be written like this. Where it differs from the sections or style above, do what the reader asked:\n<wishes>\n$rules\n</wishes>") }
+    out
 }
 
-pub fn part_prompt(body: str, n: u64, of: u64) -> str {
-    "Below is part $n of $of of a meeting transcript. List as short bullets what was discussed, decided, promised (by whom) and left open. $RULES\n\n<meeting>\n$body\n</meeting>"
+pub fn final_prompt(body: str, from_parts: bool, extra: str) -> str {
+    "Below are ${source(from_parts)}. Write the meeting notes in Markdown with these sections, and leave out a section that would be empty:\n\n## Summary\n(2 to 5 sentences)\n\n## Decisions\n(bullets)\n\n## Action items\n(bullets such as \"- [ ] Speaker 1: send the report by Friday\")\n\n## Open questions\n(bullets)\n\nTranslate the headings if you write in Portuguese. $RULES$extra\n\n<meeting>\n$body\n</meeting>"
+}
+
+priv fn source(from_parts: bool) -> str { if from_parts { "notes on the consecutive parts of one meeting" } else { "the transcript of a meeting" } }
+
+pub fn part_prompt(body: str, n: u64, of: u64, extra: str) -> str {
+    "Below is part $n of $of of a meeting transcript. List as short bullets what was discussed, decided, promised (by whom) and left open. $RULES$extra\n\n<meeting>\n$body\n</meeting>"
+}
+
+/// Asks for the notes again with something put right. `people` says who the labels stand for: the
+/// reader sees names, but the notes are kept with labels.
+pub fn tweak_prompt(notes: str, wish: str, people: str, body: str, from_parts: bool, extra: str) -> str {
+    let who = if people.is_empty() { "" } else { "\n\nThe reader sees names in place of the labels. Understand the names, but write the labels:\n${people.trim()}" }
+    "Below are ${source(from_parts)} and the meeting notes made from it. The reader wants this changed in the notes:\n<change>\n${wish.trim()}\n</change>\n\nWrite the complete notes again in Markdown with that change made. Keep everything else as it is, and answer with the notes only. If the reader corrects a fact, the reader is right. $RULES$extra$who\n\n<notes>\n${notes.trim()}\n</notes>\n\n<meeting>\n$body\n</meeting>"
+}
+
+/// Which name each label stands for, one on a line.
+pub fn people_note(m: Meeting, t: Transcript, my_name: str) -> str {
+    let out = ""
+    for s in t.speakers {
+        let name = display_name(s.label, m, t, my_name)
+        if name != s.label { out.push("- ${if s.label == YOU { SELF_LABEL } else { s.label }} is $name\n") }
+    }
+    out
 }
 
 @derive(std.Json)
@@ -41,7 +67,7 @@ pub struct ThinkingOff { pub enable_thinking: bool = false }
 pub struct ChatRequest {
     pub messages: Vec<ChatMessage>
     pub temperature: f64 = 0.3
-    pub max_tokens: u64 = 1200
+    pub max_tokens: u64 = 2000
     pub chat_template_kwargs: ThinkingOff = ThinkingOff {}
 }
 

@@ -1,5 +1,15 @@
 namespace trauma
 
+test "paths of this system are told apart from half ones" {
+    if std.os.target() is .Windows {
+        assert slashes("C:\\Users\\Zé\\Notes") == "C:/Users/Zé/Notes"
+        assert full_path("C:/Notes") && full_path("//server/share/Notes")
+        assert !full_path("Notes") && !full_path("/Notes") && !full_path("C:Notes")
+    } else {
+        assert slashes("/a\\b") == "/a\\b" && full_path("/a") && !full_path("a")
+    }
+}
+
 fn say(who: str, start: u64, end: u64, text: str) -> Turn {
     Turn { start, end, speaker: who.clone(), text: text.clone() }
 }
@@ -127,6 +137,39 @@ test "long transcripts are split between turns, and nothing is lost" {
     assert parts.len() == 2 && parts[0] == "Host: aaaa\nSpeaker 1: bbbb\n" && parts[1] == "Host: cccc\n"
     assert clean_answer("<think>\nhm\n</think>\n\n```markdown\n## Resumo\nOlá\n```") == "## Resumo\nOlá"
     assert chat_request("say \"hi\"\n").contains("\"enable_thinking\":false")
+}
+
+test "the dictionary puts whole words right, whatever their capitals" {
+    let d: Vec<Known> = [
+        Known { word: "Supabase", heard: "super base, superbase" }, Known { word: "Zé", heard: "ze" }
+        Known { word: "Base", heard: "super" }, Known { word: " ", heard: "the" }, Known { word: "Rui" }
+    ]
+    assert corrected("Super base, the superbases and SUPERBASE. Ze, zero, azé, super", d) == "Supabase, the superbases and Supabase. Zé, zero, azé, Base"
+    assert corrected("Olá", d) == "Olá" && corrected("", d) == "" && corrected("ze", []) == "ze"
+    assert hotwords([Known { word: " Booker Blitz " }, Known { word: "C#" }, Known { word: ":x" }, Known { word: "a -b" }, Known { word: "Zé's" }]) == "Booker Blitz\nZé's\n"
+}
+
+test "the settings and a change reach the prompts, and names are explained" {
+    let s = Settings { summary_rules: " Only bullets. ", dictionary: [Known { word: "Trauma", heard: "drama" }] }
+    assert wishes(Settings {}).is_empty()
+    let p = final_prompt("Host: hi", false, wishes(s))
+    assert p.contains("Only bullets.") && p.contains("- Trauma (often misheard as: drama)")
+    let (m, t) = sample()
+    let who = people_note(m, t, "David")
+    assert who == "- Host is David\n- Speaker 1 is Ana\n"
+    let c = tweak_prompt("## Summary\nOld", "It was Friday", who, "Host: hi", false, "")
+    assert c.contains("It was Friday") && c.contains("Old") && c.contains("Speaker 1 is Ana")
+}
+
+test "a newer version is offered with the right file, and only from here" {
+    assert newer("0.10.0", "0.9.9") && !newer("0.2.0", "0.2.0") && !newer("0.1.9", "0.2.0") && !newer("1.0-beta", "0.1.0") && !newer("../x", "0.1.0")
+    let sum = std.text.join(Vec.filled<str>(64, "a"), "")
+    let raw = "{\"tag_name\":\"0.3.0\",\"id\":7,\"body\":null,\"assets\":[{\"name\":\"SHA256SUMS\",\"browser_download_url\":\"x\",\"digest\":null},{\"name\":\"Trauma-0.3.0-setup.exe\",\"size\":9,\"digest\":\"sha256:$sum\",\"browser_download_url\":\"$RELEASES/download/0.3.0/Trauma-0.3.0-setup.exe\"},{\"name\":\"Trauma-0.3.0-x86_64.AppImage\",\"digest\":\"sha256:$sum\",\"browser_download_url\":\"https://example.com/Trauma-0.3.0-x86_64.AppImage\"}]}"
+    let r = std.json.decode<Release>(raw)?
+    let w = offer(r, "0.2.0", true)
+    assert w.version == "0.3.0" && w.sha256 == sum && w.bytes == 9 && w.url.contains("setup.exe")
+    assert offer(r, "0.2.0", false) == Update { version: "0.3.0" }
+    assert offer(r, "0.3.0", true) == Update {}
 }
 
 test "files made by this version or an older one load, broken ones do not" {

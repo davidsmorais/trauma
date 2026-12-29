@@ -22,11 +22,15 @@ fn text(mut v: ui.View<Msg>, key: str, t: str, s: ui.Style) {
 fn field(mut v: ui.View<Msg>, key: str, label: str, hint: str, value: str, send: (move str) -> Msg) {
     v.col(key, ui.Box { gap: 5.0 }) { mut v =>
         if !label.is_empty() { text(mut v, "label", label, words(12.5, FIRM, ash())) }
+        field_in(mut v, hint, value, send)
+    }
+}
+
+fn field_in(mut v: ui.View<Msg>, hint: str, value: str, send: (move str) -> Msg) {
         let st = v.style(ui.Style {
             pad: ui.Insets.xy(11.0, 8.0), radius: 7.0, bg: .Some(ink()), border_w: 1.0, border: .Some(scar()), color: .Some(bone()), caret_ink: .Some(fresh())
         })
         v.field("input", hint, value, ui.FieldSpec { h: .Fixed(37.0), font: .Some(ui.Font.sized(13.0, BODY)), style: st }, send)
-    }
 }
 
 /// A checkbox the way a terminal would draw it.
@@ -48,6 +52,14 @@ fn card(mut v: ui.View<Msg>, key: str, title: str, body: (mut ui.View<Msg>) -> (
     }
 }
 
+fn paint(pane: Pane, s: State, mut v: ui.View<Msg>) {
+    match pane {
+        .Widget => widget(s, mut v)
+        // Nobody sees the main window while it is shrunk, so it costs nothing.
+        .Main => if !s.shrunk() { draw(s, mut v) }
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let wide = v.width()
     let root = v.style(ui.Style { bg: .Some(ink()), color: .Some(bone()) })
@@ -57,16 +69,17 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             sidebar(s, mut v)
             let pad = v.style(ui.Style { pad: ui.Insets { left: 28.0, top: 4.0, right: 28.0, bottom: 28.0 } })
             v.col("right", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            offer(s, mut v)
             // Above the part that scrolls, so a problem is never out of sight.
             if !s.trouble.is_empty() { notice(mut v, "trouble", "Complication: ${s.trouble}", true) }
             if !s.news.is_empty() { notice(mut v, "news", s.news, false) }
             // A key of its own for every screen, so each one starts at the top.
             let place = match s.screen { .Theatre => "theatre", .Settings => "settings", .Case(i) => if i < s.cases.len() { s.cases[i].dir.clone() } else { "gone" } }
-            v.scroll(place, ui.Box { h: .Fill, gap: 18.0, style: pad }) { mut v =>
+            gliding(mut v, place, ui.Box { h: .Fill, gap: 18.0, style: pad }, true) { mut v =>
                 match s.screen {
                     .Theatre => theatre(s, mut v, wide - SIDE - 56.0)
-                    .Case(i) => if i < s.cases.len() { case(s, i, mut v) }
-                    .Settings => settings(s, mut v)
+                    .Case(i) => if i < s.cases.len() { case(s, i, wide - SIDE - 98.0, mut v) }
+                    .Settings => settings(s, wide - SIDE - 98.0, mut v)
                 }
             }
             }
@@ -98,7 +111,7 @@ fn sidebar(s: State, mut v: ui.View<Msg>) {
         v.spacer("s2", .Fill, .Fixed(6.0))
         text(mut v, "morgue", "THE MORGUE", words(11.5, HEAVY, ash()))
         if s.cases.is_empty() { text(mut v, "none", "All drawers empty.", words(13.0, KINKY_SLANT, ash())) }
-        v.scroll("cases", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        gliding(mut v, "cases", ui.Box { h: .Fill, gap: 4.0 }, false) { mut v =>
             for i in 0..s.cases.len() {
                 let c = s.cases[i]
                 let on = s.screen is .Case(k) && k == i
@@ -129,15 +142,18 @@ fn link(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
 fn theatre(s: State, mut v: ui.View<Msg>, room: f32) {
     let w = std.num.clamp(room - 42.0, 240.0, 900.0)
     for r in s.recording {
-        card(mut v, "live", "Bleeding out: ${trauma.clock(r.seconds * 1000)}") { mut v =>
+        card(mut v, "live", "${if r.paused { "Clamped" } else { "Bleeding out" }}: ${trauma.clock(r.seconds * 1000)}") { mut v =>
             text(mut v, "line", bedside(r.seconds), words(14.0, KINKY_SLANT, ash()))
             text(mut v, "l1", "You (microphone)", words(12.5, FIRM, ash()))
             show(mut v, "m1", level_field(r.mic, (w / 3.0).to_u64(), 29), 3.0)
             text(mut v, "l2", "Them (computer sound)", words(12.5, FIRM, ash()))
             show(mut v, "m2", level_field(r.system, (w / 3.0).to_u64(), 29), 3.0)
-            if r.seconds >= 15 && !r.mic_alive { text(mut v, "w1", "No pulse on your microphone. Is it muted, or is another one the default?", words(13.0, FIRM, fresh())) }
+            if r.seconds >= 15 && !r.mic_alive { text(mut v, "w1", NO_PULSE, words(13.0, FIRM, fresh())) }
             if r.seconds >= 15 && !r.system_alive { text(mut v, "w2", "No pulse from the computer yet. That's fine if nobody has spoken.", words(13.0, FIRM, ash())) }
-            button(mut v, "stop", STOP, true, .Stop)
+            v.row("do", ui.Box { gap: 10.0 }) { mut v =>
+                button(mut v, "stop", STOP, true, .Stop)
+                button(mut v, "pause", if r.paused { RESUME } else { PAUSE }, false, .Pause)
+            }
         }
         return
     }
@@ -154,7 +170,7 @@ fn theatre(s: State, mut v: ui.View<Msg>, room: f32) {
     }
 }
 
-fn case(s: State, i: u64, mut v: ui.View<Msg>) {
+fn case(s: State, i: u64, room: f32, mut v: ui.View<Msg>) {
     let c = s.cases[i]
     let busy = s.busy_with(c.dir)
     card(mut v, "head", "") { mut v =>
@@ -179,9 +195,18 @@ fn case(s: State, i: u64, mut v: ui.View<Msg>) {
                 if finished(c) {
                     button(mut v, "save", "Stitch it up", s.dirty, .Save)
                     button(mut v, "open", "Open the note", false, .OpenNote)
+                    if !c.summary.trim().is_empty() { button(mut v, "tweak", "Tweak", s.tweaking, .Tweak) }
                 }
                 if !finished(c) || !c.status.error.is_empty() { button(mut v, "again", "Operate again", !finished(c), .Again) }
                 button(mut v, "delete", "Cremate", false, .AskDelete)
+            }
+            if s.tweaking && finished(c) {
+                pad(mut v, "wish", TWEAK_ASK, TWEAK_HINT, s.wish, .Wish, room, 3)
+                text(mut v, "how", TWEAK_NOTE, words(12.0, BODY, ash()))
+                v.row("send", ui.Box { gap: 10.0 }) { mut v =>
+                    button(mut v, "go", "Operate on the summary", true, .SendTweak)
+                    button(mut v, "no", "Never mind", false, .Tweak)
+                }
             }
             if s.asking {
                 text(mut v, "ask", DELETE_ASK, words(13.0, FIRM, bone()))
@@ -199,13 +224,14 @@ fn case(s: State, i: u64, mut v: ui.View<Msg>) {
     }
     if finished(c) {
         card(mut v, "transcript", "Last words") { mut v =>
+            if c.transcript.turns.len() > 0 { text(mut v, "how", "Something misheard? Mark the words with the mouse and type what was really said.", words(12.0, BODY, ash())) }
             if c.transcript.turns.is_empty() { text(mut v, "none", NO_SPEECH, words(14.0, KINKY_SLANT, ash())) }
             for k in 0..c.transcript.turns.len() {
                 let t = c.transcript.turns[k]
                 v.col_ix(k, ui.Box { gap: 3.0 }) { mut v =>
                     let who = trauma.display_name(t.speaker, c.meeting, c.transcript, s.settings.my_name)
                     text(mut v, "who", "$who · ${trauma.clock(t.start)}", words(12.5, STRONG, if t.speaker == trauma.YOU { bone() } else { fresh() }))
-                    text(mut v, "said", t.text, words(13.5, BODY, bone()))
+                    said(s, k, t.text, room, mut v)
                 }
             }
         }
@@ -260,7 +286,7 @@ fn markdown(mut v: ui.View<Msg>, md: str) {
     }
 }
 
-fn settings(s: State, mut v: ui.View<Msg>) {
+fn settings(s: State, room: f32, mut v: ui.View<Msg>) {
     card(mut v, "notes", "Where the bodies are buried") { mut v =>
         field(mut v, "dir", "Folder for the meeting notes", "e.g. ~/Documents/Trauma", s.settings.notes_dir) { move t => .NotesDir(move t) }
         field(mut v, "me", "Your name, as it should appear in the notes", "e.g. David", s.settings.my_name) { move t => .MyName(move t) }
@@ -268,6 +294,25 @@ fn settings(s: State, mut v: ui.View<Msg>) {
         v.row("save", ui.Box {}) { mut v => button(mut v, "save", "Suture settings", s.dirty, .SaveSettings) }
         tick_box(mut v, "audio", "Keep the audio after transcribing", s.settings.keep_audio, .KeepAudio)
         tick_box(mut v, "still", "Let it bleed (moving pictures)", s.settings.animate, .Animate)
+    }
+    card(mut v, "rules", "Instructions for the coroner") { mut v =>
+        pad(mut v, "rules", "How should summaries be written?", "e.g. Start with the decisions. Keep it under ten lines. Always write in English.", s.rules, .Rules, room, 4)
+        v.row("save", ui.Box {}) { mut v => button(mut v, "save", "Suture settings", s.dirty, .SaveSettings) }
+    }
+    card(mut v, "dictionary", "Dictionary") { mut v =>
+        text(mut v, "why", "Names and words that are often misheard. Parakeet listens for them, what was misheard is replaced, and the summary spells them right. It counts from the next transcript on. Whisper cannot listen for words, but the rest works with it too.", words(12.5, BODY, ash()))
+        for k in 0..s.settings.dictionary.len() {
+            let w = s.settings.dictionary[k]
+            v.row_ix(k, ui.Box { align: .End, gap: 10.0 }) { mut v =>
+                field(mut v, "word", "The right word", "e.g. Supabase", w.word) { move t => .Word { k, word: move t } }
+                field(mut v, "heard", "Misheard as (optional)", "e.g. super base, superbase", w.heard) { move t => .Heard { k, heard: move t } }
+                button(mut v, "drop", "Remove", false, .DropWord(k))
+            }
+        }
+        v.row("do", ui.Box { gap: 10.0 }) { mut v =>
+            button(mut v, "add", "Add a word", false, .AddWord)
+            button(mut v, "save", "Suture settings", s.dirty, .SaveSettings)
+        }
     }
     card(mut v, "organs", "Donor organs") { mut v =>
         text(mut v, "why", "The models that do the work. They run on this computer, and nothing you say leaves it.", words(12.5, BODY, ash()))
@@ -296,6 +341,15 @@ fn settings(s: State, mut v: ui.View<Msg>) {
                 button(mut v, "forget", "Delete voiceprint", false, .Forget(s.book.voices[k].name.clone()))
             }
         }
+    }
+    versions(s, mut v)
+}
+
+fn versions(s: State, mut v: ui.View<Msg>) {
+    card(mut v, "versions", "Fresh blood") { mut v =>
+        text(mut v, "have", "You have Trauma ${trauma.VERSION}.", words(13.5, BODY, bone()))
+        tick_box(mut v, "updates", "Ask GitHub for a new version when Trauma starts", s.settings.updates, .Updates)
+        v.row("now", ui.Box {}) { mut v => button(mut v, "now", if s.renewing is .Looking { "Looking..." } else { "Look now" }, false, .CheckNow) }
     }
 }
 

@@ -3,25 +3,30 @@ namespace trauma.engine
 /// `llama-server` beside this program, from `TRAUMA_LLAMA`, or on the PATH.
 pub fn find_llama() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     if std.sys.Env.var("TRAUMA_LLAMA") is .Some(p) { return p }
-    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
-    let near = std.path.join(std.path.join(here, "llama"), "llama-server")
+    let here = std.path.parent(trauma.slashes(std.sys.Process.self_path() ?? "")) ?? ""
+    let near = std.path.join(std.path.join(here, "llama"), if std.os.target() is .Windows { "llama-server.exe" } else { "llama-server" })
     if std.sys.Fs.exists(near) ?? false { near.clone() } else { "llama-server" }
 }
 
-/// A program that ends when this one does, also after a crash.
+/// A program that ends when this one does, also after a crash. On Windows `Win.tie` has seen to that.
 pub fn tied(program: str, args: Vec<str>) -> std.sys.Command {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command(program)
+        cmd.args = args.clone()
+        return cmd
+    }
     let cmd = std.sys.command("setpriv")
     cmd.args = ["--pdeathsig", "TERM", "--", program.clone()]
     for a in args { cmd.args.push(a.clone()) }
     cmd
 }
 
-/// Summarises with a local model. The model runs in `llama-server`, which listens on a private
+/// Summarises with a local model, or with a `wish` changes the summary there is. The model runs in `llama-server`, which listens on a private
 /// socket file and not on the network.
-fn summarise(job: Job, t: trauma.Transcript) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Trouble } {
+fn summarise(job: Job, t: trauma.Transcript, wish: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Trouble } {
     if t.turns.is_empty() { return "" }
     let file = need(job.home, job.settings.summary_model)?
-    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    let run = if std.os.target() is .Windows { trauma.slashes(std.sys.Env.var("TEMP") ?? job.dir) } else { std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp" }
     let sock = std.path.join(run, "trauma-${std.sys.Process.pid()}.sock").clone()
     let log = std.path.join(job.dir, "summary.log").clone()
     report(job.dir, "Loading the summary model", 81)
@@ -46,24 +51,34 @@ fn summarise(job: Job, t: trauma.Transcript) -> str needs { std.sys.Fs, std.sys.
     }
     if !ready { fail Trouble { text: "The summary model did not load. See summary.log in ${job.dir}." } }
 
-    let parts = trauma.transcript_parts(t, 30_000)
+    // A change also has the old summary to read, which leaves less room.
+    let room: u64 = if wish.is_empty() { 30_000 } else { 24_000 }
+    let parts = trauma.transcript_parts(t, room)
     if parts.len() == 1 {
         report(job.dir, "Writing the summary", 86)
-        return ask(job, sock, trauma.final_prompt(parts[0], false))?
+        return ask(job, sock, last_prompt(job, t, wish, parts[0], false))?
     }
+    let words = trauma.dictionary_note(job.settings.dictionary)
     let notes = ""
     for i in 0..parts.len() {
         report(job.dir, "Writing the summary", 86 + 10 * i / parts.len())
-        notes.push(ask(job, sock, trauma.part_prompt(parts[i], i + 1, parts.len()))?)
+        notes.push(ask(job, sock, trauma.part_prompt(parts[i], i + 1, parts.len(), words))?)
         notes.push("\n\n")
     }
     report(job.dir, "Writing the summary", 97)
     // Very long meetings: keep the notes themselves inside what the model can read.
-    let end = notes.floor_char_boundary(std.num.min(notes.len(), 30_000))
-    ask(job, sock, trauma.final_prompt(notes[0..end].clone(), true))?
+    let end = notes.floor_char_boundary(std.num.min(notes.len(), room))
+    ask(job, sock, last_prompt(job, t, wish, notes[0..end].clone(), true))?
 }
 
-fn ask(job: Job, sock: str, prompt: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+fn last_prompt(job: Job, t: trauma.Transcript, wish: str, body: str, from_parts: bool) -> str needs { std.sys.Fs } {
+    let extra = trauma.wishes(job.settings)
+    if wish.is_empty() { return trauma.final_prompt(body, from_parts, extra) }
+    let m = trauma.load<trauma.Meeting>("${job.dir}/meeting.json") ?? trauma.Meeting { started: 0 }
+    trauma.tweak_prompt(trauma.read_or_empty("${job.dir}/summary.md"), wish, trauma.people_note(m, t, job.settings.my_name), body, from_parts, extra)
+}
+
+fn ask(job: Job, sock: str, prompt: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Trouble } {
     let body = std.path.join(job.dir, "request.json").clone()
     std.sys.write_text(body, trauma.chat_request(prompt)) catch { e => fail Trouble { text: io_text(e) } }
     defer std.sys.Fs.remove(body) ?? ()
@@ -74,8 +89,8 @@ fn ask(job: Job, sock: str, prompt: str) -> str needs { std.sys.Fs, std.sys.Proc
     trauma.clean_answer(reply.choices[0].message.content)
 }
 
-fn curl(sock: str, args: Vec<str>, seconds: u64) -> Option<str> needs { std.sys.Process } {
-    let cmd = std.sys.command("curl")
+fn curl(sock: str, args: Vec<str>, seconds: u64) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command(trauma.system_tool("curl"))
     cmd.args = ["-sf", "--max-time", "$seconds", "--unix-socket", sock.clone()]
     for a in args { cmd.args.push(a.clone()) }
     let .Ok(out) = (try std.sys.Process.run_status(cmd)) else { return .None }

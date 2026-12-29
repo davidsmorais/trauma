@@ -2,7 +2,7 @@ namespace trauma.engine
 
 /// sherpa-onnx, through `speech.c`.
 extern service Speech {
-    fn asr_open(kind: i32, dir: [u8], threads: i32) -> i32 = "trauma_asr_open"
+    fn asr_open(kind: i32, dir: [u8], words: [u8], threads: i32) -> i32 = "trauma_asr_open"
     fn asr_close() = "trauma_asr_close"
     fn asr_text(pcm: [f32], mut out: [u8]) -> i64 = "trauma_asr_text"
     fn diarize(seg: [u8], emb: [u8], threads: i32, voices: i32, threshold: f32, pcm: [f32], mut out: [f32]) -> i64 = "trauma_diarize"

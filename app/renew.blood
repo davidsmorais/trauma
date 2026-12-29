@@ -1,0 +1,89 @@
+namespace trauma.app
+
+// New versions. `trauma-engine update` does the asking and fetching.
+
+/// How this copy can be renewed: by running the installer, by swapping the AppImage, or by hand.
+@derive(Copy, Eq) enum Renewal { Installer, AppImage, ByHand }
+
+fn renewal(engine: str) -> Renewal needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let home = "${trauma.slashes(std.sys.Env.var("LOCALAPPDATA") ?? "")}/Programs/Trauma/trauma-engine.exe"
+        return if engine.lower() == home.lower() { .Installer } else { .ByHand }
+    }
+    if (std.sys.Env.var("APPIMAGE") ?? "").is_empty() { .ByHand } else { .AppImage }
+}
+
+/// What is being done about new versions.
+@derive(Copy, Eq) enum Renewing { Nothing, Looking, Fetching, Ready }
+
+/// Starts what was asked for, and sees whether it is over.
+fn run_update(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process, Kernel } {
+    if s.updating.len() > 0 {
+        s.update_status = trauma.load<trauma.Status>("${s.home.update()}/status.json") ?? s.update_status.clone()
+        if !over(s.updating[0].pid) { return }
+        s.updating.clear()
+        let was = s.renewing
+        s.renewing = .Nothing
+        let failed = s.update_status.error.clone()
+        if failed.is_empty() && s.update_status.stage != "Done" { failed = "The engine stopped without a word." }
+        if was is .Looking {
+            // Being offline is no news, unless the user wanted to know.
+            if !failed.is_empty() { if s.asked { s.trouble = "Could not look for a new version. $failed" } }
+            else {
+                s.found = trauma.load<trauma.Update>("${s.home.update()}/latest.json") ?? trauma.Update {}
+                if s.asked && s.found.version.is_empty() { s.news = "Trauma ${trauma.VERSION} is the newest there is." }
+            }
+            s.asked = false
+        } else if !failed.is_empty() { s.trouble = "The new version was not installed. $failed" }
+        else { install(mut s) }
+        return
+    }
+    let verb = if s.renewing is .Looking { "check" } else if s.renewing is .Fetching { "get" } else { return }
+    let _ = try std.sys.Fs.remove("${s.home.update()}/status.json")
+    s.update_status = trauma.Status {}
+    if engine_run(s, "update", verb) is .Some(w) { s.updating.push(w) }
+    else { s.renewing = .Nothing; if s.asked { s.trouble = "trauma-engine did not start. It should be in the same folder as trauma." } }
+}
+
+/// The new version is on this computer. On Windows its installer takes over from here.
+fn install(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process, Kernel } {
+    if !(std.os.target() is .Windows) { s.renewing = .Ready; return }
+    if working(s) { s.trouble = BUSY; return }
+    let cmd = std.sys.command("${s.home.update()}/${s.found.file}")
+    cmd.args = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+    keep_edits(mut s)
+    let .Ok(_) = (try launch(cmd)) else { s.trouble = "The installer did not start. It is in ${s.home.update()}."; return }
+    s.leaving = true
+}
+
+/// Whether ending the program now would cut something off.
+fn working(s: State) -> bool { s.recording.len() > 0 || s.work.len() > 0 || s.waiting.len() > 0 || s.fetching.len() > 0 }
+
+fn renew(mut s: State) needs { std.sys.Env, std.sys.Process } {
+    if s.found.url.is_empty() || renewal(s.engine) is .ByHand { open(mut s, "${trauma.RELEASES}/tag/${s.found.version}"); return }
+    if working(s) { s.trouble = BUSY; return }
+    s.renewing = .Fetching
+}
+
+/// The offer at the top of the window.
+fn offer(s: State, mut v: ui.View<Msg>) {
+    if s.found.version.is_empty() || s.later { return }
+    let st = v.style(ui.Style { bg: .Some(flesh()), radius: 9.0, border_w: 1.0, border: .Some(blood()), pad: ui.Insets.xy(15.0, 11.0) })
+    let edge = v.style(ui.Style { pad: ui.Insets.xy(28.0, 0.0) })
+    v.col("offer", ui.Box { style: edge }) { mut v =>
+        v.row("box", ui.Box { style: st, align: .Center, gap: 10.0 }) { mut v =>
+            let line = match s.renewing {
+                .Fetching => "Fresh blood is on its way: ${s.update_status.percent}%"
+                .Ready => "Trauma ${s.found.version} is in place. Close Trauma and open it again."
+                _ => "Fresh blood: Trauma ${s.found.version} is out. You have ${trauma.VERSION}."
+            }
+            text(mut v, "text", line, words(13.0, FIRM, bone()))
+            v.describe_live_polite()
+            if s.renewing is .Nothing | .Looking {
+                button(mut v, "new", "What's new", false, .WhatsNew)
+                button(mut v, "update", "Update now", true, .Renew)
+                button(mut v, "later", "Later", false, .Later)
+            }
+        }
+    }
+}

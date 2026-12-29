@@ -20,13 +20,15 @@ const KINKY: u8 = 20
 const KINKY_FIRM: u8 = 21
 const KINKY_SLANT: u8 = 22
 
-/// Loads the fonts that come with the program. A missing one falls back to the system's.
-fn load_fonts(mut w: ui.Window, dir: str) needs { ui.WindowHost } {
+/// The fonts that come with the program. A missing one falls back to the system's.
+fn fonts(dir: str) -> ui.app.FontSet {
+    let set = ui.app.FontSet.new()
     let files: [(u8, str); 7] = [
         (BODY, "OpenMono-Regular"), (FIRM, "OpenMono-Medium"), (STRONG, "OpenMono-SemiBold"), (HEAVY, "OpenMono-Bold")
         (KINKY, "OpenMonoKinky-Bold"), (KINKY_FIRM, "OpenMonoKinky-Medium"), (KINKY_SLANT, "OpenMonoKinky-Italic")
     ]
-    for f in files { let _ = w.font(f.0, "$dir/${f.1}.ttf", 0) }
+    for f in files { set.add(f.0, "$dir/${f.1}.ttf") }
+    set
 }
 
 fn words(pt: f32, face: u8, c: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(pt, face), color: .Some(c) } }

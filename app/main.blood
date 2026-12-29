@@ -1,18 +1,35 @@
 namespace trauma.app
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, Kernel } {
         let s = boot()
-        let fonts = "${std.path.parent(s.engine) ?? "."}/fonts"
-        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        let r = ui.app.Runner.open<Pane, Msg>()
         defer r.close()
-        let started = false
-        while r.next(mut s, { _, mut sh => sh.window(ui.app.MAIN, "Trauma", 1080.0, 760.0) }, { _, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => act(mut s, move msg, mut cmds) }) {
-            if started { continue }
-            if !r.is_open(ui.app.MAIN) { return 2 }
-            r.with_window(ui.app.MAIN) { mut w => load_fonts(mut w, fonts) }
-            // The first tick starts the clock; after that every tick asks for the next.
-            started = r.send(mut s, ui.app.MAIN, .Tick, { mut s, move msg, mut cmds => act(mut s, move msg, mut cmds) })
+        r.set_fonts(fonts("${std.path.parent(s.engine) ?? "."}/fonts"))
+        while r.next(mut s, { s, mut sh => windows(s, mut sh) }, { pane, s, mut v => paint(pane, s, mut v) }, { mut s, move msg, mut c =>
+            act(mut s, move msg)
+            if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+        }) {
+            if s.leaving { r.request_quit() }
+            if s.glide is .Some((id, how)) { s.glide = .None; glide(mut r, id, how, s.settings.animate) }
+            if s.copied is .Some(t) {
+                r.with_window(.Main) { mut w => { let _ = w.clipboard_write(t) } }
+                s.copied = .None
+            }
+            if s.pasting is .Some(which) {
+                s.pasting = .None
+                r.with_window(.Main) { mut w => if w.clipboard_read() is .Some(t) {
+                    let (lo, hi) = if which is .Rules { (s.rules.lo(), s.rules.hi()) } else { (s.wish.lo(), s.wish.hi()) }
+                    pad_act(mut s, which, .Put { lo, hi, text: t })
+                } }
+                r.invalidate(.Main)
+            }
+            if r.has_open_error(.Main) { return 2 }
+            if r.has_open_error(.Widget) { s.no_widget = true }
+            // The widget opens on the screen where the main window is, unless the user moved it before.
+            if s.recording.is_empty() && !s.dragged {
+                r.with_window(.Main) { mut w => if w.window_display() is .Some(d) { s.spot = .Some(corner(d)) } }
+            }
         }
         0
     }

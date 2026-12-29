@@ -44,3 +44,164 @@ test "every stage of the engine has its own line" {
         "Loading the summary model", "Writing the summary", "Downloading", "Checking", "Unpacking"] { assert stage(raw) != raw }
     assert verdict(30) == "Paper cut" && verdict(7200) == "Massacre" && harm(9999) == 1.0
 }
+
+fn at_work(paused: bool) -> State {
+    State { home: trauma.Home { dir: "/x" }, settings: trauma.Settings {}, engine: "", recording: [Recording { dir: "/x/m", since: 0, paused, seconds: 5 }] }
+}
+
+test "the widget is there while recording, also when paused, and warns" {
+    let s = at_work(true)
+    assert s.shrunk() && s.alive() && s.warning().is_empty()
+    s.recording[0].seconds = 20
+    assert s.warning() == NO_PULSE
+    s.recording[0].mic_alive = true
+    s.trouble = "Bad"
+    assert s.warning() == "Bad"
+    s.no_widget = true
+    assert !s.shrunk()
+    s.recording.clear()
+    s.no_widget = false
+    assert !s.shrunk()
+}
+
+test "a pause makes both tracks equally long" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m")?
+        std.sys.Fs.write("/m/mic.raw", [1, 2, 3, 4])?
+        std.sys.Fs.write("/m/system.raw", Vec.filled<u8>(150_001, 7))?
+        level_tracks("/m")?
+        let mic = std.sys.Fs.read("/m/mic.raw")?
+        assert mic.len() == 150_002 && mic[3] == 4 && mic[4] == 0 && mic[150_001] == 0
+        let system = std.sys.Fs.read("/m/system.raw")?
+        assert system.len() == 150_002 && system[150_000] == 7 && system[150_001] == 0
+    }
+}
+
+fn cells(sign: Sign) -> u64 {
+    let n: u64 = 0
+    for d in sign_field(sign).d { if d > 0.0 { n += 1 } }
+    n
+}
+
+test "every sign of the widget has a shape of its own" {
+    assert cells(.Stop) == 100 && cells(.Pause) == 80 && cells(.Resume) > 20 && cells(.Resume) < 80
+    assert cells(.Yes) > 15 && cells(.No) > 15 && cells(.Yes) != cells(.No)
+}
+
+fn shown(text: str, wide: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in wrap(text, wide) { out.push(text[l.from..l.to].clone()) }
+    out
+}
+
+test "lines break at spaces, and nothing is lost" {
+    assert shown("the quick brown fox", 9) == ["the quick", "brown fox"]
+    assert shown("abcdefgh ij", 4) == ["abcd", "efgh", "ij"]
+    assert shown("one\n\ntwo ", 10) == ["one", "", "two "]
+    assert shown("", 10) == [""] && shown("Olá João", 4) == ["Olá", "João"]
+}
+
+test "every place in a text is found again where it is drawn" (seed: u64, mut random: std.Tape) {
+    let t = ""
+    for _ in 0..random.pick(60) { t.push(["a", "é", " ", "\n", "word", "漢", ", "][random.pick(7)]) }
+    let wide = 2 + random.pick(20)
+    let lines = wrap(t, wide)
+    let end: u64 = 0
+    for i in 0..lines.len() {
+        let l = lines[i]
+        assert l.from >= end && l.from <= end + 1 && l.to >= l.from
+        end = l.to
+        let col = column_of(t, l, l.to)
+        assert under(t, lines, col.to_f32() * 8.0 + 90.0, i.to_f32() * PITCH + 5.0, 8.0) == l.to
+        assert under(t, lines, -3.0, i.to_f32() * PITCH + 5.0, 8.0) == l.from
+    }
+    assert end == t.len()
+}
+
+fn picked(t: str, a: u64, b: u64) -> str {
+    let (lo, hi) = whole_words(t, a, b)
+    t[lo..hi].clone()
+}
+
+test "a sloppy mark still takes whole words" {
+    let t = "Ask Zé, then super base again."
+    assert picked(t, 15, 21) == "super base" && picked(t, 5, 6) == "Zé"
+    assert picked(t, 24, 9) == "then super base" && picked(t, 3, 4) == "" && picked(t, 4, 4) == ""
+}
+
+test "marked words are replaced, and an empty paragraph goes" {
+    let t = trauma.Transcript { turns: [
+        trauma.Turn { start: 0, end: 1, speaker: "You", text: "We use super base now." }
+        trauma.Turn { start: 1, end: 2, speaker: "You", text: "Um" }
+    ] }
+    assert replaced(t, 0, 7, 17, " Supabase ").turns[0].text == "We use Supabase now."
+    assert replaced(t, 0, 7, 12, "").turns[0].text == "We use base now."
+    assert replaced(t, 1, 0, 2, " ").turns.len() == 1
+}
+
+test "a correction reaches the transcript and the note" {
+    provide { std.sys.MemFs, std.sys.SystemEnv } {
+        std.sys.Fs.make_dir_all("/x/m")?
+        let root = if std.os.target() is .Windows { "C:/notes" } else { "/notes" }
+        let s = State {
+            home: trauma.Home { dir: "/x" }, engine: "", screen: .Case(0), settings: trauma.Settings { notes_dir: root }
+            cases: [Case {
+                dir: "/x/m", meeting: trauma.Meeting { started: 0 }, status: trauma.Status { stage: "Done" }
+                transcript: trauma.Transcript { turns: [trauma.Turn { start: 0, end: 1, speaker: "You", text: "We use super base now." }] }
+            }]
+        }
+        mark(mut s, .Press { turn: 0, anchor: 8, caret: 8 })
+        mark(mut s, .Drag(15))
+        mark(mut s, .Drop(ui.key("x")))
+        assert s.marks[0].fix == .Some("super base")
+        mark(mut s, .Type("Supabase"))
+        mark(mut s, .Replace)
+        assert s.marks.is_empty() && s.trouble.is_empty() && s.news == FIXED
+        assert std.sys.Fs.read_text("/x/m/transcript.json")?.contains("We use Supabase now.")
+        assert std.sys.Fs.read_text(s.cases[0].meeting.note_path)?.contains("We use Supabase now.")
+        mark(mut s, .Press { turn: 0, anchor: 3, caret: 3 })
+        mark(mut s, .Drop(ui.key("x")))
+        assert s.marks.is_empty()
+    }
+}
+
+fn press(mut p: Pad, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    match pad_key(p, wrap(p.text, 10), key, mods) {
+        .Some(.Select { anchor, caret }) => { p.anchor = anchor; p.caret = caret }
+        .Some(.Put { lo, hi, text: t }) => p.put(lo, hi, t)
+        .Some(.Undo) => p.back(false)
+        .Some(.Redo) => p.back(true)
+        _ => {}
+    }
+}
+
+test "the text area edits like one" {
+    let p = Pad.of("Olá mundo cruel")
+    press(mut p, .Up)
+    assert p.caret == 6
+    press(mut p, .End)
+    assert p.caret == 10
+    press(mut p, .Home)
+    press(mut p, .Right, ui.Mods { shift: true })
+    assert p.chosen() == "O"
+    p.put(p.lo(), p.hi(), "o")
+    assert p.text == "olá mundo cruel" && p.caret == 1
+    press(mut p, .Enter)
+    press(mut p, .Backspace)
+    assert p.text == "olá mundo cruel"
+    press(mut p, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    press(mut p, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    press(mut p, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert p.text == "Olá mundo cruel"
+    press(mut p, .Char { ch: 'y' }, ui.Mods { cmd: true })
+    assert p.text == "olá mundo cruel"
+    p.put(0, p.text.len(), std.text.join(Vec.filled<str>(1500, "é"), ""))
+    assert p.text.len() == PAD_MOST && p.caret == PAD_MOST
+    assert pad_key(p, wrap(p.text, 10), .PageDown, ui.Mods {}).is_none() && pad_key(p, wrap(p.text, 10), .Tab, ui.Mods {}).is_none()
+}
+
+test "a glide stays on the page" {
+    assert landing(.By(90.0), 50.0, 500.0, 100.0) == 100.0 && landing(.Pages(-0.9), 50.0, 500.0, 100.0) == 0.0
+    assert landing(.Pages(0.5), 50.0, 100.0, 1000.0) == 100.0 && landing(.Bottom, 0.0, 9.0, 70.0) == 70.0 && landing(.Top, 7.0, 9.0, 70.0) == 0.0
+    assert landing(.Bottom, 0.0, 9.0, -5.0) == 0.0
+}

@@ -1,0 +1,111 @@
+namespace trauma.app
+
+// Putting the transcript right: mark words with the mouse, type what was really said.
+
+/// The words marked in one paragraph of the transcript. `fix` is what is typed in their place, once
+/// the mouse button is up.
+struct Mark { turn: u64, anchor: u64, caret: u64, held: bool = true, fix: Option<str> = .None }
+
+enum MarkDo {
+    Press { turn: u64, anchor: u64, caret: u64 }
+    Drag(u64)
+    /// The mouse button is up. The input field that appears has this id.
+    Drop(ui.Id)
+    Type(str)
+    Replace
+    Cancel
+}
+
+fn mark(mut s: State, move act: MarkDo) needs { std.sys.Fs, std.sys.Env } {
+    match move act {
+        .Press { turn, anchor, caret } => s.marks = [Mark { turn, anchor, caret }]
+        .Drag(to) => if s.marks.len() > 0 && s.marks[0].held { s.marks[0].caret = to }
+        .Drop(id) => {
+            if s.marks.is_empty() || !s.marks[0].held { return }
+            let .Case(i) = s.screen else { return }
+            let said = s.cases[i].transcript.turns[s.marks[0].turn].text.clone()
+            let (lo, hi) = whole_words(said, s.marks[0].anchor, s.marks[0].caret)
+            if lo == hi { s.marks.clear(); return }
+            s.marks[0] = Mark { turn: s.marks[0].turn, anchor: lo, caret: hi, held: false, fix: .Some(said[lo..hi].clone()) }
+            s.focus = .Some(id)
+        }
+        .Type(t) => if s.marks.len() > 0 { s.marks[0].fix = .Some(t) }
+        .Cancel => s.marks.clear()
+        .Replace => {
+            let .Case(i) = s.screen else { return }
+            if s.marks.is_empty() || !finished(s.cases[i]) { return }
+            let m = s.marks[0].clone()
+            let .Some(new) = m.fix else { return }
+            let before = s.cases[i].transcript.clone()
+            s.cases[i].transcript = replaced(before, m.turn, m.anchor, m.caret, new)
+            trauma.store("${s.cases[i].dir}/transcript.json", s.cases[i].transcript) catch { e => {
+                s.cases[i].transcript = move before
+                s.trouble = "The transcript was not changed. ${say_io(e)}"
+                return
+            } }
+            s.marks.clear()
+            s.dirty = false
+            if write_case(mut s, i) { s.news = FIXED }
+        }
+    }
+}
+
+/// The transcript with `lo..hi` of one paragraph replaced. Without new words the old ones go, and so
+/// does a paragraph with nothing left in it.
+fn replaced(t: trauma.Transcript, turn: u64, lo: u64, hi: u64, new: str) -> trauma.Transcript {
+    let out = t.clone()
+    let old = t.turns[turn].text.clone()
+    let word = new.trim()
+    let end = if word.is_empty() && hi < old.len() && old.byte(hi) == ' ' && (lo == 0 || old.byte(lo - 1) == ' ') { hi + 1 } else { hi }
+    let text = "${old[0..lo].clone()}$word${old[end..old.len()].clone()}".trim()
+    if !text.is_empty() { out.turns[turn].text = text; return out }
+    out.turns = []
+    for i in 0..t.turns.len() { if i != turn { out.turns.push(t.turns[i].clone()) } }
+    out
+}
+
+/// What somebody said, `width` wide, and the field to correct it when words in it are marked.
+fn said(s: State, k: u64, t: str, width: f32, mut v: ui.View<Msg>) {
+    let one = cell(mut v, ui.Font.sized(13.5, BODY))
+    let lines = wrap(t, (width / one).to_u64())
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let held = false
+    let from: u64 = 0
+    for m in s.marks { if m.turn == k {
+        lo = std.num.min(m.anchor, m.caret)
+        hi = std.num.max(m.anchor, m.caret)
+        held = m.held
+        from = m.anchor
+    } }
+    prose(mut v, "said", t, lines, one, lo, hi, .None, words(13.5, BODY, bone()))
+    let field_id = v.scope_id().child("fix").child("word").child("input")
+    v.on_input_masked(ui.InputMask.pointer()) { move e =>
+        let at = under(t, lines, e.x, e.y, one)
+        match e.kind {
+            .Down { button, clicks } => {
+                if !(button is .Left) { return .Pass }
+                if clicks < 2 { return .Send(.Mark(.Press { turn: k, anchor: at, caret: at })) }
+                let raw = std.bytes.of_str(t)
+                let (a, b) = ui.edit_run(raw.view_of(), 0, raw.len(), at)
+                .Send(.Mark(.Press { turn: k, anchor: a, caret: b }))
+            }
+            .Move => if held && at != from { .Send(.Mark(.Drag(at))) } else { .Pass }
+            .Up | .Cancel => if held { .Send(.Mark(.Drop(field_id))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    for m in s.marks {
+        if m.turn != k { continue }
+        let .Some(typed) = m.fix else { continue }
+        v.row("fix", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("word", ui.Box { w: .Fixed(std.num.min(width - 100.0, 420.0)) }) { mut v =>
+                field_in(mut v, FIX_HINT, typed) { move x => .Mark(.Type(move x)) }
+                v.on_key(.Enter, ui.Mods {}, .Mark(.Replace))
+                v.on_key(.Escape, ui.Mods {}, .Mark(.Cancel))
+            }
+            sign_button(mut v, "yes", .Yes, "Replace the marked words", .Mark(.Replace))
+            sign_button(mut v, "no", .No, "Leave them as they are", .Mark(.Cancel))
+        }
+    }
+}

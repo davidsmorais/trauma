@@ -11,15 +11,35 @@ pub fn Home.model_file(h: Home, m: Model) -> str { std.path.join(std.path.join(h
 
 /// `TRAUMA_HOME`, else `trauma` in the user's data folder.
 pub fn find_home() -> Home needs { std.sys.Env } {
-    if std.sys.Env.var("TRAUMA_HOME") is .Some(d) { if !d.is_empty() { return Home { dir: d } } }
+    if std.sys.Env.var("TRAUMA_HOME") is .Some(d) { if !d.is_empty() { return Home { dir: slashes(d) } } }
+    if std.os.target() is .Windows {
+        return Home { dir: std.path.join(slashes(std.sys.Env.var("LOCALAPPDATA") ?? "."), "Trauma") }
+    }
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) { if d.starts_with("/") { return Home { dir: std.path.join(d, "trauma") } } }
     Home { dir: std.path.join(std.sys.Env.var("HOME") ?? ".", ".local/share/trauma") }
 }
 
+/// Paths have `/` between folders everywhere in Trauma. Windows takes them like that too, but its own
+/// come with `\\`.
+pub fn slashes(path: str) -> str {
+    if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() }
+}
+
+/// Whether a path says where it starts, such as `/home/ana` or `C:/Users/ana`.
+pub fn full_path(path: str) -> bool {
+    if std.os.target() is .Windows { std.path.is_fully_qualified_win(path) } else { path.starts_with("/") }
+}
+
+/// A program that comes with Windows, by its full path: another one with the same name, such as the
+/// `tar` of Git, may come first on the PATH. Elsewhere the name is enough.
+pub fn system_tool(name: str) -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { "${slashes(std.sys.Env.var("SystemRoot") ?? "C:/Windows")}/System32/$name.exe" } else { name.clone() }
+}
+
 /// `~/notes` with the home folder filled in.
 pub fn expand(path: str) -> str needs { std.sys.Env } {
-    let p = path.trim()
-    let home = std.sys.Env.var("HOME") ?? ""
+    let p = slashes(path.trim())
+    let home = slashes(std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? "")
     if p == "~" { return home }
     if p.starts_with("~/") {
         let rest = p[2..p.len()].clone()

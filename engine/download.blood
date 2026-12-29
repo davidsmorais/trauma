@@ -2,7 +2,7 @@ namespace trauma.engine
 
 /// Fetches a model with curl, checks its SHA-256 and only then puts it in place. A download that
 /// was cut off goes on where it stopped.
-fn download(home: trauma.Home, id: str) needs { std.sys.Fs, std.sys.Process } fails { Trouble, std.sys.IoError } {
+fn download(home: trauma.Home, id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Trouble, std.sys.IoError } {
     let .Some(m) = trauma.model(id) else { fail Trouble { text: "Unknown model $id." } }
     if trauma.installed(home, m) { return }
     let models = home.models().clone()
@@ -12,26 +12,11 @@ fn download(home: trauma.Home, id: str) needs { std.sys.Fs, std.sys.Process } fa
     std.sys.Fs.make_dir_all(state)?
     report(state, "Downloading", 0)
 
-    let cmd = tied("curl", ["-fsSL", "--proto", "=https", "--retry", "3", "-C", "-", "-o", part.clone(), m.url.clone()])
-    let options = std.sys.SpawnOptions.piped()
-    options.stdin = .Null
-    options.stdout = .Null
-    let child = std.sys.spawn_io(cmd, options)?
-    let ended: Option<std.sys.Exit> = .None
-    while ended.is_none() {
-        ended = child.wait_within(500_000_000) catch { std.sys.IoError { .. } => .Some(.Unknown) }
-        if (try std.sys.Fs.stat(part)) is .Ok(s) { report(state, "Downloading", std.num.min(s.len * 97 / m.bytes, 97)) }
-    }
-    let out = std.sys.IoChild.close(move child)?
-    // A complete .part makes curl fail, so the checksum decides. No file at all is a failure.
-    if !std.sys.Fs.exists(part)? { fail Trouble { text: "The download did not start. ${out.stderr.trim()}" } }
+    let (whole, why) = fetch(state, m.url, part, m.bytes)?
 
     report(state, "Checking", 98)
-    let sum = std.sys.command("sha256sum")
-    sum.args = [part.clone()]
-    let checked = std.sys.Process.run_status(sum)?
-    if !checked.stdout.starts_with(m.sha256) {
-        if !(ended is .Some(.Code(0))) { fail Trouble { text: "The download stopped early. Try again to continue it. ${out.stderr.trim()}" } }
+    if !checksum(part)?.starts_with(m.sha256) {
+        if !whole { fail Trouble { text: "The download stopped early. Try again to continue it. $why" } }
         std.sys.Fs.remove(part)?
         fail Trouble { text: "${m.title} did not match its checksum, so it was thrown away." }
     }
@@ -41,7 +26,7 @@ fn download(home: trauma.Home, id: str) needs { std.sys.Fs, std.sys.Process } fa
         let fresh = "$models/$id.unpacked"
         if std.sys.Fs.exists(fresh)? { std.sys.Fs.remove_tree(fresh)? }
         std.sys.Fs.make_dir_all(fresh)?
-        let tar = std.sys.command("tar")
+        let tar = std.sys.command(trauma.system_tool("tar"))
         tar.args = ["-xjf", part.clone(), "-C", fresh.clone(), "--no-same-owner"]
         let done = std.sys.Process.run_status(tar)?
         if !(done.status is .Code(0)) { fail Trouble { text: "Unpacking failed: ${done.stderr.trim()}" } }
@@ -54,4 +39,36 @@ fn download(home: trauma.Home, id: str) needs { std.sys.Fs, std.sys.Process } fa
         std.sys.Fs.rename(part, "$target/${m.file}")?
     }
     report(state, "Done", 100)
+}
+
+/// Fetches a file into `part`, going on where an earlier try stopped, and reports to the folder
+/// `state`. Gives whether curl was content, and what it said.
+fn fetch(state: str, url: str, part: str, bytes: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let cmd = tied(trauma.system_tool("curl"), ["-fsSL", "--proto", "=https", "--retry", "3", "-C", "-", "-o", part.clone(), url.clone()])
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    let ended: Option<std.sys.Exit> = .None
+    while ended.is_none() {
+        ended = child.wait_within(500_000_000) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if (try std.sys.Fs.stat(part)) is .Ok(s) { report(state, "Downloading", std.num.min(s.len * 97 / std.num.max(bytes, 1), 97)) }
+    }
+    let out = std.sys.IoChild.close(move child)?
+    // A complete .part makes curl fail, so the checksum decides. No file at all is a failure.
+    if !std.sys.Fs.exists(part)? { fail Trouble { text: "The download did not start. ${out.stderr.trim()}" } }
+    (ended is .Some(.Code(0)), out.stderr.trim())
+}
+
+/// What `sha256sum` says about a file. Windows has `certutil`, with the sum on its second line.
+fn checksum(file: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let sum = std.sys.command(trauma.system_tool("certutil"))
+        sum.args = ["-hashfile", file.clone(), "SHA256"]
+        let lines = std.sys.Process.run_status(sum)?.stdout.lines()
+        return if lines.len() > 1 { lines[1].trim() } else { "" }
+    }
+    let sum = std.sys.command("sha256sum")
+    sum.args = [file.clone()]
+    std.sys.Process.run_status(sum)?.stdout.clone()
 }

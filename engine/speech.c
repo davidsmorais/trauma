@@ -20,9 +20,11 @@ static const char *at(char *buf, size_t cap, const char *dir, const char *name) 
     return buf;
 }
 
-/* kind: 0 = Parakeet (NeMo transducer), 1 = Whisper turbo. */
-int32_t trauma_asr_open(int32_t kind, const uint8_t *dir_p, size_t dir_n, int32_t threads) {
-    char dir[4096];
+/* kind: 0 = Parakeet (NeMo transducer), 1 = Whisper turbo. words is a file with words to listen for, or
+ * empty. Only Parakeet uses it. */
+int32_t trauma_asr_open(int32_t kind, const uint8_t *dir_p, size_t dir_n, const uint8_t *words_p, size_t words_n, int32_t threads) {
+    char dir[4096], words[4096], bpe[4200];
+    path(words, sizeof words, words_p, words_n);
     path(dir, sizeof dir, dir_p, dir_n);
     char enc[4200], dec[4200], join[4200], tok[4200];
     SherpaOnnxOfflineRecognizerConfig c;
@@ -38,6 +40,14 @@ int32_t trauma_asr_open(int32_t kind, const uint8_t *dir_p, size_t dir_n, int32_
         c.model_config.transducer.joiner = at(join, sizeof join, dir, "joiner.int8.onnx");
         c.model_config.tokens = at(tok, sizeof tok, dir, "tokens.txt");
         c.model_config.model_type = "nemo_transducer";
+        if (words[0]) {
+            c.decoding_method = "modified_beam_search";
+            c.max_active_paths = 4;
+            c.hotwords_file = words;
+            c.hotwords_score = 1.5f;
+            c.model_config.modeling_unit = "bpe";
+            c.model_config.bpe_vocab = at(bpe, sizeof bpe, dir, "bpe.vocab");
+        }
     } else {
         c.model_config.whisper.encoder = at(enc, sizeof enc, dir, "turbo-encoder.int8.onnx");
         c.model_config.whisper.decoder = at(dec, sizeof dec, dir, "turbo-decoder.int8.onnx");

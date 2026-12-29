@@ -3,15 +3,24 @@ namespace trauma.engine
 const USAGE: str = "trauma-engine download MODEL    fetch a model
 trauma-engine process FOLDER    transcribe and summarise a recording
 trauma-engine summarise FOLDER  write only the summary again
+trauma-engine tweak FOLDER      change the summary as tweak.txt in the folder says
+trauma-engine update check      look for a new version, or `get` it
 trauma-engine note FOLDER       write the Markdown note"
 
+/// The first argument on Windows when the window starts this program: end when the window does.
+const TIED: str = "--tied"
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, Speech } {
+    provide { std.sys.Host, Speech, Win } {
         let args = std.os.args()
+        let tied = args.len() > 0 && args[0] == TIED
+        if tied { args = args.slice(1, args.len()) }
+        if std.os.target() is .Windows { Win.tie(if tied { 1 } else { 0 }) }
+        if args.len() == 3 && args[0] == "record" { std.sys.Stdio.eprintln(record(args[1], args[2])); return 1 }
         if args.len() < 2 { std.sys.Stdio.eprintln(USAGE); return 2 }
         let home = trauma.find_home()
-        let what = args[1].clone()
-        let where_to = if args[0] == "download" { "${home.models()}/$what.status" } else { what.clone() }
+        let what = trauma.slashes(args[1])
+        let where_to = if args[0] == "download" { "${home.models()}/$what.status" } else if args[0] == "update" { home.update() } else { what.clone() }
         let answer: Option<str> = .None
         try { run(home, args[0], what)? } catch {
             Trouble { text } => answer = .Some(text)
@@ -26,7 +35,8 @@ pub fn main() -> u8 {
 
 fn run(home: trauma.Home, verb: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Speech } fails { Trouble, std.sys.IoError } {
     if verb == "download" { return download(home, what)? }
-    if verb != "process" && verb != "summarise" && verb != "note" { fail Trouble { text: USAGE } }
+    if verb == "update" { return update(home, what)? }
+    if verb != "process" && verb != "summarise" && verb != "tweak" && verb != "note" { fail Trouble { text: USAGE } }
     let settings = trauma.load<trauma.Settings>(home.settings()) ?? trauma.Settings {}
     let keep = settings.keep_audio
     let job = Job { home: home.clone(), settings: move settings, dir: what.clone(), threads: threads() }
@@ -47,8 +57,20 @@ fn run(home: trauma.Home, verb: str, what: str) needs { std.sys.Fs, std.sys.Env,
         }
     }
     let trouble = ""
-    if !job.settings.summary_model.is_empty() {
-        try { std.sys.write_text("$what/summary.md", summarise(job, t)?)? } catch {
+    if verb == "tweak" {
+        let wish = trauma.read_or_empty("$what/tweak.txt").trim()
+        try {
+            if wish.is_empty() { fail Trouble { text: "It does not say what to change." } }
+            let changed = summarise(job, t, wish)?
+            if changed.trim().is_empty() { fail Trouble { text: "The summary model gave an empty answer." } }
+            std.sys.write_text("$what/summary.md", changed)?
+            std.sys.Fs.remove("$what/tweak.txt")?
+        } catch {
+            Trouble { text } => trouble = "The summary was not changed. $text"
+            e => fail e
+        }
+    } else if !job.settings.summary_model.is_empty() {
+        try { std.sys.write_text("$what/summary.md", summarise(job, t, "")?)? } catch {
             // The transcript is safe by now, so the meeting still counts as done.
             Trouble { text } => trouble = "The transcript is ready, but there is no summary. $text"
             e => fail e
@@ -58,8 +80,13 @@ fn run(home: trauma.Home, verb: str, what: str) needs { std.sys.Fs, std.sys.Env,
 }
 
 /// Half the processors, so the computer stays usable, and at most 8.
-fn threads() -> i32 needs { std.sys.Process } {
+fn threads() -> i32 needs { std.sys.Process, std.sys.Env } {
+    if std.os.target() is .Windows { return half(std.sys.Env.var("NUMBER_OF_PROCESSORS") ?? "") }
     let .Ok(out) = (try std.sys.Process.run_status(std.sys.command("nproc"))) else { return 2 }
-    let n = std.num.parse_i64(out.stdout.trim()) ?? 4
+    half(out.stdout)
+}
+
+fn half(processors: str) -> i32 {
+    let n = std.num.parse_i64(processors.trim()) ?? 4
     std.num.clamp(n / 2, 2, 8).to_i32()
 }

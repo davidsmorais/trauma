@@ -1,0 +1,19 @@
+namespace trauma.engine
+
+/// `windows.c`: what `setpriv` and `parecord` do on Linux.
+extern service Win {
+    @target(os: "windows") fn tie(to_parent: i32) = "trauma_tie"
+    @target(os: "windows") fn record(system: i32, file: [u8]) -> i32 = "trauma_record"
+}
+
+/// Records `mic` or `system` until the window ends this program.
+fn record(track: str, file: str) -> str needs { Win } {
+    if std.os.target() is .Windows {
+        return match Win.record(if track == "system" { 1 } else { 0 }, file) {
+            -1 => "$file could not be written."
+            -3 => "The recording stopped: is the disk full?"
+            _ => "No sound device could be opened. Check the default device, and microphone access in the privacy settings."
+        }
+    }
+    "On Linux, parecord does the recording."
+}

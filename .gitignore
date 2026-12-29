@@ -1,4 +1,6 @@
 dist/
+out/
 .deps/
+engine/vendor/
 .blood*/
 *.AppImage

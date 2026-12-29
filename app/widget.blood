@@ -1,0 +1,77 @@
+namespace trauma.app
+
+// While a meeting is recorded, this small window is all there is of Trauma. It stays above the others.
+
+const WIDGET_W: f32 = 300.0
+const WIDGET_H: f32 = 152.0
+/// Added below for a warning.
+const WARNING_H: f32 = 62.0
+
+fn windows(s: State, mut sh: ui.app.Shell<Pane, Msg>) {
+    sh.window_with(.Main, "Trauma", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1080.0, h: 760.0 }, visible: !s.shrunk() }
+    })
+    if s.shrunk() {
+        let h = if s.warning().is_empty() { WIDGET_H } else { WIDGET_H + WARNING_H }
+        // `Ask` without an answer keeps it open: a recording must never go on out of sight.
+        sh.window_with(.Widget, "Trauma is recording", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.Size { w: WIDGET_W, h }, origin: s.spot, close: .Ask }
+        })
+    }
+    if s.alive() { sh.every("tick", std.time.millis(1000 / FPS.to_i64()), .Tick) }
+}
+
+/// The top right of a screen, a little away from the edges.
+fn corner(d: ui.DisplayMetrics) -> ui.app.Point {
+    // Left, top, width and height.
+    let room = std.simd.f32x4.to_array(d.visible)
+    ui.app.Point.new(room[0] + room[2] - WIDGET_W - 20.0, room[1] + 20.0)
+}
+
+fn widget(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ink()), color: .Some(bone()) })
+    v.col("widget", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.on_drag { e => if e.kind is .Move { .Some(.Drag { dx: e.dx, dy: e.dy }) } else { .None } }
+        show(mut v, "drips", drip_field((WIDGET_W / 2.0).to_u64(), 14, s.frame), 2.0)
+        for r in s.recording {
+            let pad = v.style(ui.Style { pad: ui.Insets.xy(14.0, 4.0) })
+            v.col("body", ui.Box { gap: 6.0, style: pad }) { mut v =>
+                v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.col("state", ui.Box {}) { mut v =>
+                        text(mut v, "what", if r.paused { "Clamped" } else { "Bleeding out" }, words(12.5, KINKY_SLANT, ash()))
+                        text(mut v, "clock", trauma.clock(r.seconds * 1000), words(21.0, KINKY, if r.paused { ash() } else { fresh() }))
+                    }
+                    sign_button(mut v, "pause", if r.paused { .Resume } else { .Pause }, if r.paused { RESUME } else { PAUSE }, .Pause)
+                    sign_button(mut v, "stop", .Stop, STOP, .Stop)
+                }
+                pulse(mut v, "you", "You", r.mic)
+                pulse(mut v, "them", "Them", r.system)
+                let warning = s.warning()
+                if !warning.is_empty() {
+                    text(mut v, "warning", warning, words(11.5, FIRM, fresh()))
+                    v.describe_live_polite()
+                }
+            }
+        }
+    }
+}
+
+fn pulse(mut v: ui.View<Msg>, key: str, who: str, levels: Vec<f32>) {
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        let st = v.style(words(11.5, FIRM, ash()))
+        v.text_box("who", who, .Fixed(40.0), .Hug, st)
+        show(mut v, "bars", level_field(levels, 116, 13), 2.0)
+    }
+}
+
+fn sign_button(mut v: ui.View<Msg>, key: str, sign: Sign, label: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(8.0), radius: 8.0, bg: .Some(flesh()), border_w: 1.0, border: .Some(scar()), hover_bg: .Some(scar()), pressed_bg: .Some(dried())
+    })
+    let side = SIGN.to_f32() * 2.0 + 16.0
+    v.col(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        show(mut v, "sign", sign_field(sign), 2.0)
+    }
+}

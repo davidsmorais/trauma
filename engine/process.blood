@@ -79,20 +79,22 @@ fn transcribe(job: Job) -> trauma.Transcript needs { std.sys.Fs, Speech } fails 
 
     report(job.dir, "Loading the speech model", 25)
     let kind: i32 = if job.settings.speech_model == "whisper-turbo" { 1 } else { 0 }
-    if Speech.asr_open(kind, asr_dir, job.threads) != 0 {
+    let words = listen_for(job, asr_dir)?
+    defer std.sys.Fs.remove("${job.dir}/hotwords.txt") ?? ()
+    if Speech.asr_open(kind, asr_dir, words, job.threads) != 0 {
         fail Trouble { text: "The speech model did not load. Download it again under Settings." }
     }
     let total = std.num.max(length(mic_spans) + length(heard), 1)
     let done: u64 = 0
     let mine: Vec<trauma.Turn> = []
     for s in mic_spans {
-        mine.push(trauma.Turn { start: s.start, end: s.end, speaker: trauma.YOU, text: words_in(mic, s)? })
+        mine.push(trauma.Turn { start: s.start, end: s.end, speaker: trauma.YOU, text: trauma.corrected(words_in(mic, s)?, job.settings.dictionary) })
         done += s.end - s.start
         report(job.dir, "Transcribing", 27 + done * 53 / total)
     }
     let theirs: Vec<trauma.Turn> = []
     for s in heard {
-        theirs.push(trauma.Turn { start: s.start, end: s.end, speaker: "Speaker ${s.voice + 1}", text: words_in(system, s)? })
+        theirs.push(trauma.Turn { start: s.start, end: s.end, speaker: "Speaker ${s.voice + 1}", text: trauma.corrected(words_in(system, s)?, job.settings.dictionary) })
         done += s.end - s.start
         report(job.dir, "Transcribing", 27 + done * 53 / total)
     }
@@ -107,6 +109,16 @@ fn transcribe(job: Job) -> trauma.Transcript needs { std.sys.Fs, Speech } fails 
         if spoke { present.push(s.clone()) }
     }
     trauma.Transcript { speakers: move present, turns: move turns }
+}
+
+/// Writes the dictionary to a file for the speech model and returns its path, or nothing. Only
+/// Parakeet can listen for words, with the word list that comes with it. Whisper cannot be told here.
+fn listen_for(job: Job, asr_dir: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let words = trauma.hotwords(job.settings.dictionary)
+    if words.is_empty() || job.settings.speech_model != "parakeet" || !(std.sys.Fs.exists("$asr_dir/bpe.vocab") ?? false) { return "" }
+    let file = "${job.dir}/hotwords.txt"
+    std.sys.write_text(file, words) catch { e => fail Trouble { text: io_text(e) } }
+    file
 }
 
 /// How different two voices must be to count as two people. Higher joins more.

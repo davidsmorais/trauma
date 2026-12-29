@@ -1,0 +1,147 @@
+namespace trauma.app
+
+// Text that can be pointed at. The toolkit lays out plain text by itself but does not say which word
+// is under the mouse, so this breaks the lines itself. OpenMono gives every letter the same width.
+
+const PITCH: f32 = 20.0
+
+/// One line on the screen: bytes `from..to`, without the space or line break that ended it.
+@derive(Copy, Eq) struct Line { from: u64, to: u64 }
+
+/// How many columns a character takes: none for a combining accent, two for East Asian ones and emoji.
+fn columns(c: u32) -> u64 {
+    if c >= 0x300 && c <= 0x36f { 0 } else if (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xff60) || c >= 0x1f300 { 2 } else { 1 }
+}
+
+/// Breaks at spaces, and inside a word only when it is longer than a line. Never empty.
+fn wrap(text: str, wide: u64) -> Vec<Line> {
+    let room = std.num.max(wide, 2)
+    let out: Vec<Line> = []
+    let from: u64 = 0
+    let used: u64 = 0
+    // Where the last space of this line is, and how much of the line it and the text before it take.
+    let space: Option<u64> = .None
+    let upto: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let c = d.c
+        let next = at + d.len
+        if c == '\n' {
+            out.push(Line { from, to: at })
+            from = next
+            used = 0
+            space = .None
+            at = next
+            continue
+        }
+        let w = columns(c)
+        // A space may stick out: nobody sees it.
+        if c != ' ' && used + w > room {
+            if space is .Some(gap) {
+                out.push(Line { from, to: gap })
+                from = gap + 1
+                used -= upto
+            } else {
+                out.push(Line { from, to: at })
+                from = at
+                used = 0
+            }
+            space = .None
+        }
+        used += w
+        if c == ' ' { space = .Some(at); upto = used }
+        at = next
+    }
+    out.push(Line { from, to: text.len() })
+    out
+}
+
+/// The line that `at` is on. A place where the line was broken belongs to the start of the next one.
+fn line_of(lines: Vec<Line>, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..lines.len() { if lines[i].from <= at { n = i } }
+    n
+}
+
+fn column_of(text: str, l: Line, at: u64) -> u64 {
+    let n: u64 = 0
+    let i = l.from
+    while i < std.num.min(at, l.to) {
+        let d = std.text.decode_char(text, i)
+        n += columns(d.c)
+        i += d.len
+    }
+    n
+}
+
+/// The place in the text nearest to a column of a line.
+fn place(text: str, l: Line, column: f32) -> u64 {
+    let n: f32 = 0.0
+    let i = l.from
+    while i < l.to {
+        let d = std.text.decode_char(text, i)
+        let w = columns(d.c).to_f32()
+        if column < n + w / 2.0 { return i }
+        n += w
+        i += d.len
+    }
+    l.to
+}
+
+/// The place in the text under the mouse.
+fn under(text: str, lines: Vec<Line>, x: f32, y: f32, cell: f32) -> u64 {
+    let row = std.num.min((std.num.max(y, 0.0) / PITCH).to_u64(), lines.len() - 1)
+    place(text, lines[row], std.num.max(x, 0.0) / cell)
+}
+
+fn cell(mut v: ui.View<Msg>, f: ui.Font) -> f32 { std.num.max(v.measure_text("0000000000", f) / 10.0, 1.0) }
+
+/// A stretch grown to whole words, without spaces at its ends. Nothing when there is no word in it.
+fn whole_words(text: str, a: u64, b: u64) -> (u64, u64) {
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    while lo < hi && text.byte(lo) <= ' ' { lo += 1 }
+    while hi > lo && text.byte(hi - 1) <= ' ' { hi -= 1 }
+    if lo == hi { return (lo, lo) }
+    let raw = std.bytes.of_str(text)
+    // A sign such as a comma stays out unless the user put it in.
+    let (start, _) = ui.edit_run(raw.view_of(), 0, raw.len(), lo)
+    let (last, end) = ui.edit_run(raw.view_of(), 0, raw.len(), text.floor_char_boundary(hi - 1))
+    let _ = last
+    (start, end)
+}
+
+/// The lines with `lo..hi` coloured, and a caret when there is one. The mouse handler goes right after.
+fn prose(mut v: ui.View<Msg>, key: str, text: str, lines: Vec<Line>, cell: f32, lo: u64, hi: u64, caret: Option<u64>, base: ui.Style) {
+    let tall = lines.len().to_f32() * PITCH
+    let st = v.style(base)
+    v.stack(key, ui.Box { h: .Fixed(tall) }) { mut v =>
+        if hi > lo || caret.is_some() {
+            v.col("marks", ui.Box { h: .Fixed(tall) }) { mut v =>
+                let mark = v.style(ui.Style { bg: .Some(dried()) })
+                let line = v.style(ui.Style { bg: .Some(fresh()) })
+                let here = if caret is .Some(c) { line_of(lines, c) } else { lines.len() }
+                for i in 0..lines.len() {
+                    let l = lines[i]
+                    let a = column_of(text, l, std.num.max(lo, l.from))
+                    let b = if hi > l.from && lo <= l.to { column_of(text, l, std.num.min(hi, l.to)) } else { a }
+                    v.row_ix(i, ui.Box { h: .Fixed(PITCH) }) { mut v =>
+                        // The caret is at one of the two ends of what is marked, or nothing is.
+                        let at = if caret is .Some(c) && i == here { column_of(text, l, c) } else { std.u64.MAX }
+                        let start = if b > a || at == std.u64.MAX { a } else { at }
+                        v.spacer("to", .Fixed(start.to_f32() * cell), .Fixed(PITCH))
+                        if at != std.u64.MAX && (b <= a || at == a) { v.rect("caret", ui.Box { w: .Fixed(2.0), h: .Fixed(PITCH), style: line }) }
+                        if b > a { v.rect("mark", ui.Box { w: .Fixed((b - a).to_f32() * cell - 2.0), h: .Fixed(PITCH), style: mark }) }
+                        if at != std.u64.MAX && b > a && at != a { v.rect("end", ui.Box { w: .Fixed(2.0), h: .Fixed(PITCH), style: line }) }
+                    }
+                }
+            }
+        }
+        v.col("lines", ui.Box { h: .Fixed(tall) }) { mut v =>
+            for i in 0..lines.len() {
+                v.row_ix(i, ui.Box { h: .Fixed(PITCH), align: .Center }) { mut v => v.text("t", text[lines[i].from..lines[i].to], st) }
+            }
+        }
+    }
+}

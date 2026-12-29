@@ -1,0 +1,68 @@
+namespace trauma
+
+/// This version. The release workflow checks that it is the one in the packages.
+pub const VERSION: str = "0.2.0"
+
+pub const RELEASES: str = "https://github.com/davidsmorais/trauma/releases"
+pub const LATEST: str = "https://api.github.com/repos/davidsmorais/trauma/releases/latest"
+
+/// What GitHub says about a release, as far as it matters here.
+@derive(std.Json)
+pub struct Release {
+    pub tag_name: str
+    pub assets: Vec<Asset> = []
+}
+
+@derive(std.Json)
+pub struct Asset {
+    pub name: str
+    pub browser_download_url: str
+    pub size: u64 = 0
+    /// `sha256:` and the sum. Old files have none.
+    pub digest: Option<str> = .None
+}
+
+/// A newer version and the file for this system, in `update/latest.json`. No `version` means that
+/// this one is the newest, no `url` that there is no file to install by itself.
+@derive(std.Json, std.Eq)
+pub struct Update {
+    pub version: str = ""
+    pub file: str = ""
+    pub url: str = ""
+    pub sha256: str = ""
+    pub bytes: u64 = 0
+}
+
+pub fn Home.update(h: Home) -> str { std.path.join(h.dir, "update") }
+
+/// `1.10.0` as numbers, or nothing for anything else, such as `1.0-beta` or a path.
+priv fn numbers(version: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for part in version.split(".") {
+        if part.is_empty() || part.len() > 6 { return .None }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { return .None } }
+        out.push(std.num.parse_u64(part) ?? 0)
+    }
+    if out.len() == 3 { .Some(move out) } else { .None }
+}
+
+pub fn newer(a: str, than: str) -> bool {
+    let .Some(x) = numbers(a) else { return false }
+    let .Some(y) = numbers(than) else { return false }
+    for i in 0..3u64 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+/// What to offer someone who has version `have`. Only a file of this project that comes with a
+/// checksum is ever installed.
+pub fn offer(r: Release, have: str, windows: bool) -> Update {
+    if !newer(r.tag_name, have) { return Update {} }
+    let file = if windows { "Trauma-${r.tag_name}-setup.exe" } else { "Trauma-${r.tag_name}-x86_64.AppImage" }
+    for a in r.assets {
+        let sum = (a.digest ?? "").replace("sha256:", "")
+        if a.name == file && a.browser_download_url == "$RELEASES/download/${r.tag_name}/$file" && sum.len() == 64 {
+            return Update { version: r.tag_name.clone(), file, url: a.browser_download_url.clone(), sha256: sum, bytes: a.size }
+        }
+    }
+    Update { version: r.tag_name.clone() }
+}

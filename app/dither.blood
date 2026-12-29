@@ -169,6 +169,32 @@ fn level_field(levels: Vec<f32>, w: u64, h: u64) -> Field {
     f
 }
 
+/// What a button of the widget shows.
+@derive(Copy, Eq) enum Sign { Pause, Resume, Stop, Yes, No }
+
+/// Cells along each side of a sign.
+const SIGN: u64 = 12
+
+/// A sign that is wet at the top and dries towards the bottom.
+fn sign_field(sign: Sign) -> Field {
+    let f = Field.new(SIGN, SIGN)
+    for y in 1..SIGN - 1 {
+        for x in 1..SIGN - 1 {
+            let on = match sign {
+                .Pause => x < 5 || x > 6
+                // As wide as the distance to the nearest end.
+                .Resume => x >= 2 && x - 2 <= std.num.min(y - 1, SIGN - 2 - y) * 2
+                .Stop => true
+                // A short stroke down and a long one up.
+                .Yes => { let k = (if x < 4 { x + 4 } else { 12 - x }); y == k || y == k + 1 || y == k - 1 }
+                .No => { let k = SIGN - 1 - y; x == y || x + 1 == y || x == y + 1 || x == k || x + 1 == k || x == k + 1 }
+            }
+            if on { f.put(x.to_i64(), y.to_i64(), 3.3 - y.to_f32() * 0.13) }
+        }
+    }
+    f
+}
+
 /// A tube that fills up. The front sloshes, so it is clear that something is still happening.
 fn tube_field(percent: u64, w: u64, h: u64, frame: u64) -> Field {
     let f = Field.new(w, h)

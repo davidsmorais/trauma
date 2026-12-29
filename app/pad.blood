@@ -1,0 +1,180 @@
+namespace trauma.app
+
+/// A text area. The toolkit's own fields have one line.
+struct Pad {
+    text: str = ""
+    anchor: u64 = 0
+    caret: u64 = 0
+    /// Whether the keyboard goes here.
+    on: bool = false
+    /// The mouse button is down and selects.
+    held: bool = false
+    past: Vec<Draft> = []
+    undone: Vec<Draft> = []
+}
+
+struct Draft { text: str, caret: u64 }
+
+enum PadDo {
+    /// The mouse was pressed, moved and let go.
+    Press { anchor: u64, caret: u64 }
+    Drag(u64)
+    Drop
+    /// Typed text, and a key, in lines of `wide` columns. They count from how the text is by then: more
+    /// than one can come before the next drawing.
+    Type(str)
+    Key { key: ui.KeyIn, mods: ui.Mods, wide: u64 }
+    Select { anchor: u64, caret: u64 }
+    Put { lo: u64, hi: u64, text: str }
+    Copy
+    Cut
+    Paste
+    Undo
+    Redo
+    On(bool)
+}
+
+/// Which text area: how to write summaries, or what is wrong with this one.
+@derive(Copy, Eq) enum Which { Rules, Wish }
+
+/// Longer than this leaves the summary model too little room for the meeting.
+const PAD_MOST: u64 = 2000
+
+fn Pad.of(text: str) -> Pad { Pad { text: text.clone(), anchor: text.len(), caret: text.len() } }
+
+fn Pad.lo(p: Pad) -> u64 { std.num.min(p.anchor, p.caret) }
+fn Pad.hi(p: Pad) -> u64 { std.num.max(p.anchor, p.caret) }
+fn Pad.chosen(p: Pad) -> str { p.text[p.lo()..p.hi()].clone() }
+
+/// Puts `new` in place of `lo..hi`. What does not fit is left out.
+fn Pad.put(mut p: Pad, lo: u64, hi: u64, new: str) {
+    let clean = new.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+    let rest = p.text.len() - (hi - lo)
+    let room = if rest < PAD_MOST { PAD_MOST - rest } else { 0 }
+    if clean.len() > room { clean = clean[0..clean.floor_char_boundary(room)].clone() }
+    if lo == hi && clean.is_empty() { return }
+    // Typing on in the same word is one step back, not one for every letter.
+    let typing = lo == hi && clean.len() == 1 && clean != " " && clean != "\n" && p.past.len() > 0 && p.undone.is_empty() && lo > 0 && p.text.byte(lo - 1) > ' '
+    if !typing { p.past.push(Draft { text: p.text.clone(), caret: p.caret }) }
+    if p.past.len() > 100 { p.past = p.past.slice(1, p.past.len()) }
+    p.undone.clear()
+    let out = p.text[0..lo].clone()
+    out.push(clean)
+    let at = out.len()
+    out.push(p.text[hi..p.text.len()])
+    p.text = move out
+    p.anchor = at
+    p.caret = at
+}
+
+fn Pad.back(mut p: Pad, redo: bool) {
+    let step = if redo { (try p.undone.pop()).ok() } else { (try p.past.pop()).ok() }
+    let .Some(d) = step else { return }
+    let now = Draft { text: p.text.clone(), caret: p.caret }
+    if redo { p.past.push(now) } else { p.undone.push(now) }
+    p.anchor = d.caret
+    p.caret = d.caret
+    p.text = d.text
+}
+
+/// Copying and pasting need the window, so they are left for the main loop.
+fn pad_act(mut s: State, which: Which, move act: PadDo) {
+    let p = if which is .Rules { s.rules.clone() } else { s.wish.clone() }
+    match move act {
+        .Press { anchor, caret } => { p.anchor = anchor; p.caret = caret; p.held = true }
+        .Drag(to) => p.caret = to
+        .Drop => p.held = false
+        .Select { anchor, caret } => { p.anchor = anchor; p.caret = caret }
+        .Put { lo, hi, text: t } => p.put(lo, hi, t)
+        .Type(t) => p.put(p.lo(), p.hi(), t)
+        .Key { key, mods, wide } => {
+            let what = pad_key(p, wrap(p.text, wide), key, mods)
+            if what is .Some(a) { pad_act(mut s, which, a.clone()) }
+            return
+        }
+        .Copy => if p.anchor != p.caret { s.copied = .Some(p.chosen()) }
+        .Cut => if p.anchor != p.caret { s.copied = .Some(p.chosen()); p.put(p.lo(), p.hi(), "") }
+        .Paste => s.pasting = .Some(which)
+        .Undo => p.back(false)
+        .Redo => p.back(true)
+        .On(on) => { p.on = on; p.held = false }
+    }
+    if which is .Wish { s.wish = move p; return }
+    if p.text != s.settings.summary_rules { s.settings.summary_rules = p.text.clone(); s.dirty = true }
+    s.rules = move p
+}
+
+/// What a key does here, or nothing when the rest of the window should have it.
+fn pad_key(p: Pad, lines: Vec<Line>, key: ui.KeyIn, mods: ui.Mods) -> Option<PadDo> {
+    let row = line_of(lines, p.caret)
+    let up = key is .Up
+    if up || key is .Down {
+        let to = if up && row == 0 { 0 } else if !up && row + 1 == lines.len() { p.text.len() } else {
+            place(p.text, lines[if up { row - 1 } else { row + 1 }], column_of(p.text, lines[row], p.caret).to_f32())
+        }
+        return .Some(.Select { anchor: if mods.shift { p.anchor } else { to }, caret: to })
+    }
+    if key is .Enter { return .Some(.Put { lo: p.lo(), hi: p.hi(), text: "\n" }) }
+    if key is .Space && !mods.cmd && !mods.opt && !mods.ctrl { return .Some(.Put { lo: p.lo(), hi: p.hi(), text: " " }) }
+    let raw = std.bytes.of_str(p.text)
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => {
+            let to = if unit is .Line { if right { lines[row].to } else { lines[row].from } }
+                else if p.anchor != p.caret && !extend && unit is .Grapheme { if right { p.hi() } else { p.lo() } }
+                else { ui.edit_step(raw.view_of(), 0, raw.len(), p.caret, right, unit) }
+            .Some(.Select { anchor: if extend { p.anchor } else { to }, caret: to })
+        }
+        .Delete { unit, right } => {
+            if p.anchor != p.caret { return .Some(.Put { lo: p.lo(), hi: p.hi(), text: "" }) }
+            let to = if unit is .Line { if right { lines[row].to } else { lines[row].from } } else { ui.edit_step(raw.view_of(), 0, raw.len(), p.caret, right, unit) }
+            .Some(.Put { lo: std.num.min(p.caret, to), hi: std.num.max(p.caret, to), text: "" })
+        }
+        .SelectAll => .Some(.Select { anchor: 0, caret: p.text.len() })
+        .Copy => .Some(.Copy)
+        .Cut => .Some(.Cut)
+        .Paste => .Some(.Paste)
+        .Undo => .Some(.Undo)
+        .Redo => .Some(.Redo)
+        .Pass => .None
+    }
+}
+
+/// `width` is what the text area gets, and `rows` how many lines it shows at least.
+fn pad(mut v: ui.View<Msg>, key: str, label: str, hint: str, p: Pad, which: Which, width: f32, rows: u64) {
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        text(mut v, "label", label, words(12.5, FIRM, ash()))
+        let one = cell(mut v, ui.Font.sized(13.0, BODY))
+        let wide = ((width - 26.0) / one).to_u64()
+        let lines = wrap(p.text, wide)
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(12.0, 9.0), radius: 7.0, bg: .Some(ink()), border_w: 1.0, border: .Some(if p.on { fresh() } else { scar() })
+        })
+        let tall = std.num.max(lines.len(), rows).to_f32() * PITCH + 20.0
+        v.col("area", ui.Box { h: .Fixed(tall), style: st }) { mut v =>
+            if p.text.is_empty() && !p.on { text(mut v, "hint", hint, words(13.0, BODY, ash())) }
+            else { prose(mut v, "text", p.text, lines, one, p.lo(), p.hi(), if p.on { .Some(p.caret) } else { .None }, words(13.0, BODY, bone())) }
+        }
+        v.describe_label(label)
+        v.on_input { move e =>
+            let act: Option<PadDo> = match e.kind {
+                .Down { button, clicks } => if button is .Left {
+                    let at = under(p.text, lines, e.x - 13.0, e.y - 10.0, one)
+                    if clicks == 2 && !p.text.is_empty() {
+                        let raw = std.bytes.of_str(p.text)
+                        let (lo, hi) = ui.edit_run(raw.view_of(), 0, raw.len(), at)
+                        .Some(.Press { anchor: lo, caret: hi })
+                    } else if clicks > 2 { .Some(.Press { anchor: 0, caret: p.text.len() }) }
+                    else { .Some(.Press { anchor: if e.mods.shift { p.anchor } else { at }, caret: at }) }
+                } else { .None }
+                .Move => if p.held { .Some(.Drag(under(p.text, lines, e.x - 13.0, e.y - 10.0, one))) } else { .None }
+                .Up | .Cancel => if p.held { .Some(.Drop) } else { .None }
+                .Key { key: k, .. } => if pad_key(p, lines, k, e.mods).is_some() { .Some(.Key { key: k, mods: e.mods, wide }) } else { .None }
+                .Text { text: t } => .Some(.Type(t.clone()))
+                .Focus => .Some(.On(true))
+                .Blur => .Some(.On(false))
+                _ => .None
+            }
+            if act is .Some(a) { .Send(.Pad { which, act: a }) } else { .Pass }
+        }
+    }
+}

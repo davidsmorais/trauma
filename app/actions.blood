@@ -4,8 +4,9 @@ fn boot() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let home = trauma.find_home()
     let settings = trauma.load<trauma.Settings>(home.settings()) ?? trauma.Settings {}
     if settings.notes_dir.is_empty() { settings.notes_dir = "~/Documents/Trauma" }
-    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
-    let s = State { book: trauma.load<trauma.VoiceBook>(home.voices()) ?? trauma.VoiceBook {}, engine: "$here/trauma-engine", home: move home, settings: move settings }
+    let here = std.path.parent(trauma.slashes(std.sys.Process.self_path() ?? "")) ?? "."
+    let engine = if std.os.target() is .Windows { "$here/trauma-engine.exe" } else { "$here/trauma-engine" }
+    let s = State { book: trauma.load<trauma.VoiceBook>(home.voices()) ?? trauma.VoiceBook {}, engine: move engine, home: move home, settings: move settings }
     for d in trauma.meeting_dirs(s.home) {
         if open_case(d) is .Some(c) {
             // A recording that was cut off by a crash still has its sound.
@@ -18,6 +19,8 @@ fn boot() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
             if unsaved { let _ = write_case(mut s, s.cases.len() - 1) }
         }
     }
+    s.rules = Pad.of(s.settings.summary_rules)
+    if s.settings.updates { s.renewing = .Looking }
     look_for_models(mut s)
     if !s.ready() { s.screen = .Settings }
     s
@@ -52,27 +55,33 @@ fn say_io(e: std.sys.IoError) -> str {
     "${e.path} could not be used."
 }
 
-fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    if !(msg is .Tick) { s.news = ""; s.trouble = "" }
+fn act(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Kernel } {
+    if !(msg is .Tick || msg is .Drag { .. } || msg is .Glide { .. }) { s.news = ""; s.trouble = "" }
     match move msg {
         .Tick => {
-            s.ticking = false
             s.turns += 1
             if s.settings.animate { s.frame += 1 }
             if s.recording.len() > 0 { listen(mut s) }
             // Looking at the engine twice a second is enough.
-            if s.turns % (FPS / 2) == 0 { tick(mut s) }
+            if s.turns % (FPS / 2) == 0 { tick(mut s); run_update(mut s) }
         }
-        .Go(to) => { keep_edits(mut s); s.screen = to; s.asking = false; s.events = [] }
+        .Go(to) => { keep_edits(mut s); s.screen = to; s.asking = false; s.events = []; s.marks.clear(); open_wish(mut s) }
         .Record => record(mut s)
+        .Pause => if s.recording.len() > 0 { if s.recording[0].paused { resume(mut s) } else { pause(mut s) } }
         .Stop => stop(mut s)
+        .Drag { dx, dy } => if s.spot is .Some(at) { s.spot = .Some(ui.app.Point.new(at.x + dx, at.y + dy)); s.dragged = true }
         .Title(t) => edit(mut s) { mut m => m.title = t.clone() }
         .Attendees(t) => edit(mut s) { mut m => m.attendees = t.clone() }
         .Name { label, name } => edit(mut s) { mut m => set_name(mut m, label, name) }
         .Remember(label) => remember(mut s, label)
         .Save => { s.dirty = true; keep_edits(mut s) }
         .OpenNote => open_note(mut s)
-        .Again => if s.screen is .Case(i) { queue(mut s, i) }
+        .Again => if s.screen is .Case(i) {
+            // From scratch, so an unfinished change is off the table.
+            let _ = try std.sys.Fs.remove("${s.cases[i].dir}/tweak.txt")
+            s.tweaking = false
+            queue(mut s, i)
+        }
         .AskDelete => s.asking = true
         .KeepIt => s.asking = false
         .Delete => delete(mut s)
@@ -89,13 +98,27 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Animate => { s.settings.animate = !s.settings.animate; save_settings(mut s) }
         .SaveSettings => save_settings(mut s)
         .Forget(name) => { s.book.forget(name); save_book(mut s) }
+        .Glide { id, how } => s.glide = .Some((id, how))
+        .Pad { which, act: what } => pad_act(mut s, which, move what)
+        .Mark(what) => mark(mut s, move what)
+        .Tweak => { s.tweaking = !s.tweaking; s.wish = Pad {} }
+        .SendTweak => send_tweak(mut s)
+        .AddWord => { s.settings.dictionary.push(trauma.Known {}); s.dirty = true }
+        .Word { k, word } => if k < s.settings.dictionary.len() { s.settings.dictionary[k].word = word; s.dirty = true }
+        .Heard { k, heard } => if k < s.settings.dictionary.len() { s.settings.dictionary[k].heard = heard; s.dirty = true }
+        .DropWord(k) => {
+            let left: Vec<trauma.Known> = []
+            for i in 0..s.settings.dictionary.len() { if i != k { left.push(s.settings.dictionary[i].clone()) } }
+            s.settings.dictionary = move left
+            s.dirty = true
+        }
+        .Updates => { s.settings.updates = !s.settings.updates; save_settings(mut s) }
+        .CheckNow => if s.renewing is .Nothing { s.renewing = .Looking; s.asked = true; s.later = false }
+        .Renew => renew(mut s)
+        .WhatsNew => open(mut s, "${trauma.RELEASES}/tag/${s.found.version}")
+        .Later => s.later = true
     }
     run_queues(mut s)
-    let alive = s.settings.animate || s.recording.len() > 0 || s.work.len() > 0 || s.fetching.len() > 0
-    if alive && !s.ticking {
-        s.ticking = true
-        cmds.after(std.time.millis(1000 / FPS.to_i64()), .Tick)
-    }
 }
 
 fn edit(mut s: State, f: (mut trauma.Meeting) -> ()) {
@@ -131,9 +154,12 @@ fn write_case(mut s: State, i: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
 
 fn save_settings(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     s.dirty = false
+    let known: Vec<trauma.Known> = []
+    for k in s.settings.dictionary { if !k.word.trim().is_empty() || !k.heard.trim().is_empty() { known.push(k.clone()) } }
+    s.settings.dictionary = move known
     let dir = trauma.expand(s.settings.notes_dir)
-    if !dir.starts_with("/") {
-        s.trouble = "The notes folder must be a full path, such as /home/you/Notes or ~/Notes."
+    if !trauma.full_path(dir) {
+        s.trouble = "The notes folder must be a full path, such as ${if std.os.target() is .Windows { "C:\\Users\\you\\Notes" } else { "/home/you/Notes" }} or ~/Notes."
         s.dirty = true
         return
     }
@@ -168,17 +194,36 @@ fn knows(b: trauma.VoiceBook, name: str) -> bool {
     false
 }
 
-fn capture(device: str, file: str) -> u32 needs { std.sys.Process } fails { std.sys.IoError } {
+/// Records `mic` or `system`, adding to what the file already has.
+fn capture(engine: str, track: str, file: str) -> u32 needs { std.sys.Process, Kernel } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return launch(engine_command(engine, ["record", track.clone(), file.clone()]))? }
+    let device = if track == "mic" { "@DEFAULT_SOURCE@" } else { "@DEFAULT_MONITOR@" }
     let cmd = std.sys.command("setpriv")
-    // --pdeathsig ends the recorder if this program ever dies.
-    cmd.args = ["--pdeathsig", "TERM", "--", "parecord", "--raw", "--format=s16le", "--rate=16000", "--channels=1",
-        "--latency-msec=50", "--client-name=Trauma", "--device=$device", file.clone()]
+    // --pdeathsig ends the recorder if this program ever dies. parecord would empty the file, so the
+    // shell opens it for appending and then becomes parecord.
+    cmd.args = ["--pdeathsig", "TERM", "--", "sh", "-c", "exec parecord \"$@\" >> \"$0\"", file.clone(), "--raw", "--format=s16le",
+        "--rate=16000", "--channels=1", "--latency-msec=50", "--client-name=Trauma", "--device=$device"]
     launch(cmd)?
 }
 
+/// `trauma-engine`, set to end if this program ever dies.
+fn engine_command(engine: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(if std.os.target() is .Windows { engine } else { "setpriv" })
+    cmd.args = if std.os.target() is .Windows { ["--tied"] } else { ["--pdeathsig", "TERM", "--", engine.clone()] }
+    for a in args { cmd.args.push(a.clone()) }
+    cmd
+}
+
+/// The part of Windows that Blood's own library does not cover.
+extern service Kernel {
+    @target(os: "windows") fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+}
+
+const SYNCHRONIZE: u32 = 0x10_0000
+
 /// Starts a program without waiting for it. It stays our child, so its id is not given to another
-/// program before we end.
-fn launch(cmd: std.sys.Command) -> u32 needs { std.sys.Process } fails { std.sys.IoError } {
+/// program before we end. Windows needs an open handle for that, which is kept on purpose.
+fn launch(cmd: std.sys.Command) -> u32 needs { std.sys.Process, Kernel } fails { std.sys.IoError } {
     let o = std.sys.SpawnOptions.piped()
     o.stdin = .Null
     o.stdout = .Null
@@ -186,7 +231,10 @@ fn launch(cmd: std.sys.Command) -> u32 needs { std.sys.Process } fails { std.sys
     o.detached = true
     let child = std.sys.spawn_io(cmd, o)?
     match move std.sys.IoChild.detach(move child) {
-        .Ok(pid) => pid
+        .Ok(pid) => {
+            if std.os.target() is .Windows { let _ = Kernel.open_process(SYNCHRONIZE, 0, pid) }
+            pid
+        }
         .Err(e) => {
             let std.sys.IoDetachError { child: left, error } = move e
             std.sys.IoChild.abort(move left)
@@ -196,31 +244,79 @@ fn launch(cmd: std.sys.Command) -> u32 needs { std.sys.Process } fails { std.sys
 }
 
 /// Whether a program we started is over. A finished child is a zombie (`Z`) until we end.
-fn over(pid: u32) -> bool needs { std.sys.Fs } {
+fn over(pid: u32) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows { return (try std.sys.Process.kill(pid.to_u64(), 0)).is_err() }
     let stat = trauma.read_or_empty("/proc/$pid/stat")
     stat.is_empty() || stat.contains(") Z ")
 }
 
-fn record(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+fn record(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Kernel } {
     if s.recording.len() > 0 { return }
     keep_edits(mut s)
     let wall = std.sys.Clock.wall()
     let offset = std.sys.Clock.zone_offset(wall) ?? 0
     let m = trauma.Meeting { started: wall.ns / 1_000_000_000, offset }
     let dir = "${s.home.meetings()}/${std.time.format_civil(m.local(), "%Y-%m-%d_%H%M%S")}"
-    let kids: Vec<u32> = []
     try {
         std.sys.Fs.make_dir_all(dir)?
         trauma.store("$dir/meeting.json", m)?
-        kids.push(capture("@DEFAULT_SOURCE@", "$dir/mic.raw")?)
-        kids.push(capture("@DEFAULT_MONITOR@", "$dir/system.raw")?)
+    } catch { e => { s.trouble = "Recording did not start. ${say_io(e)}"; return } }
+    let kids = capture_both(mut s, dir)
+    if kids.is_empty() { return }
+    s.recording.push(Recording { dir, since: std.sys.Clock.now(), kids: move kids })
+    s.screen = .Theatre
+}
+
+/// Starts both recorders, or neither.
+fn capture_both(mut s: State, dir: str) -> Vec<u32> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Kernel } {
+    let kids: Vec<u32> = []
+    try {
+        kids.push(capture(s.engine, "mic", "$dir/mic.raw")?)
+        kids.push(capture(s.engine, "system", "$dir/system.raw")?)
     } catch { e => {
         s.trouble = "Recording did not start. ${say_io(e)}"
         end_all(kids)
-        return
+        return []
     } }
-    s.recording.push(Recording { dir, since: std.sys.Clock.now(), kids: move kids })
-    s.screen = .Theatre
+    kids
+}
+
+/// Ends the recorders, so that nothing at all is heard during a pause.
+fn pause(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    end_all(s.recording[0].kids)
+    s.recording[0].before += std.sys.Clock.now() - s.recording[0].since
+    s.recording[0].paused = true
+    s.recording[0].kids = []
+    s.recording[0].mic = []
+    s.recording[0].system = []
+    level_tracks(s.recording[0].dir) catch { e => s.trouble = say_io(e) }
+}
+
+fn resume(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Kernel } {
+    let kids = capture_both(mut s, s.recording[0].dir.clone())
+    if kids.is_empty() { return }
+    s.recording[0].kids = move kids
+    s.recording[0].since = std.sys.Clock.now()
+    s.recording[0].paused = false
+}
+
+/// The recorders never end at the same moment. Fills the shorter track with silence, so that the two
+/// do not drift further apart with every pause.
+fn level_tracks(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mic = std.sys.Fs.stat("$dir/mic.raw")?.len
+    let system = std.sys.Fs.stat("$dir/system.raw")?.len
+    let want = (std.num.max(mic, system) + 1) / 2 * 2
+    for (name, have) in [("mic", mic), ("system", system)] {
+        if have >= want { continue }
+        let fd = std.sys.Fs.open("$dir/$name.raw", .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let left = want - have
+        while left > 0 {
+            let part = std.num.min(left, 64_000)
+            std.sys.Fs.write_all(fd, Vec.filled<u8>(part, 0))?
+            left -= part
+        }
+    }
 }
 
 fn end_all(kids: Vec<u32>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -242,7 +338,8 @@ fn stop(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let .Some(c) = open_case(dir) else { s.trouble = "The recording's folder is gone."; return }
     c.meeting.seconds = track_seconds(dir)
     if c.meeting.seconds == 0 {
-        s.trouble = "Nothing was recorded. Is PipeWire or PulseAudio running, and is parecord installed?"
+        s.trouble = if std.os.target() is .Windows { "Nothing was recorded. Is a microphone or speaker connected, and may desktop apps use the microphone in the Windows privacy settings?" }
+            else { "Nothing was recorded. Is PipeWire or PulseAudio running, and is parecord installed?" }
         std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} }
         return
     }
@@ -261,21 +358,20 @@ fn queue(mut s: State, i: u64) {
     s.waiting.push(move dir)
 }
 
-fn engine_run(s: State, verb: str, what: str) -> Option<Work> needs { std.sys.Process } {
-    let cmd = std.sys.command("setpriv")
-    cmd.args = ["--pdeathsig", "TERM", "--", s.engine.clone(), verb.clone(), what.clone()]
-    let .Ok(pid) = (try launch(cmd)) else { return .None }
+fn engine_run(s: State, verb: str, what: str) -> Option<Work> needs { std.sys.Process, Kernel } {
+    let .Ok(pid) = (try launch(engine_command(s.engine, [verb.clone(), what.clone()]))) else { return .None }
     .Some(Work { what: what.clone(), pid })
 }
 
-fn run_queues(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+fn run_queues(mut s: State) needs { std.sys.Fs, std.sys.Process, Kernel } {
     if s.work.is_empty() && s.waiting.len() > 0 {
         let dir = s.waiting[0].clone()
         s.waiting = s.waiting.slice(1, s.waiting.len())
         // With the sound gone, only the summary can be made again.
         let has_sound = (std.sys.Fs.exists("$dir/mic.raw") ?? false) || (std.sys.Fs.exists("$dir/system.raw") ?? false)
         trauma.store("$dir/status.json", trauma.Status { stage: "Queued" }) catch { e => s.trouble = say_io(e) }
-        if engine_run(s, if has_sound { "process" } else { "summarise" }, dir) is .Some(w) { s.work.push(w) } else { s.trouble = "trauma-engine did not start. It should be in the same folder as trauma." }
+        let change = (std.sys.Fs.exists("$dir/tweak.txt") ?? false) && (std.sys.Fs.exists("$dir/transcript.json") ?? false)
+        if engine_run(s, if change { "tweak" } else if has_sound { "process" } else { "summarise" }, dir) is .Some(w) { s.work.push(w) } else { s.trouble = "trauma-engine did not start. It should be in the same folder as trauma." }
     }
     if s.fetching.is_empty() && s.wanted.len() > 0 {
         let id = s.wanted[0].clone()
@@ -285,7 +381,7 @@ fn run_queues(mut s: State) needs { std.sys.Fs, std.sys.Process } {
     }
 }
 
-fn tick(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+fn tick(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let done = false
     if s.work.len() > 0 {
         done = over(s.work[0].pid)
@@ -300,6 +396,7 @@ fn tick(mut s: State) needs { std.sys.Fs, std.sys.Env } {
             s.cases[i].transcript = trauma.load<trauma.Transcript>("$dir/transcript.json") ?? trauma.Transcript {}
             s.cases[i].summary = trauma.read_or_empty("$dir/summary.md")
             if finished(s.cases[i]) && write_case(mut s, i) { s.news = SAVED }
+            if s.screen is .Case(k) && k == i { open_wish(mut s) }
         }
     }
     if done { s.work.clear() }
@@ -315,11 +412,12 @@ fn tick(mut s: State) needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// Reads the newest tenth of a second of each track.
-fn listen(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+fn listen(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if s.recording[0].paused { return }
     let now = std.sys.Clock.now()
     let lost = false
     let dir = s.recording[0].dir.clone()
-    s.recording[0].seconds = (now - s.recording[0].since) / 1_000_000_000
+    s.recording[0].seconds = (s.recording[0].before + now - s.recording[0].since) / 1_000_000_000
     let a = tail("$dir/mic.raw")
     let b = tail("$dir/system.raw")
     push_level(mut s.recording[0].mic, a)
@@ -356,10 +454,46 @@ fn delete(mut s: State) needs { std.sys.Fs } {
 fn open_note(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     keep_edits(mut s)
     let .Case(i) = s.screen else { return }
-    let cmd = std.sys.command("xdg-open")
-    cmd.args = [s.cases[i].meeting.note_path.clone()]
+    let note = s.cases[i].meeting.note_path.clone()
+    // Explorer shows some other folder when the file is gone.
+    if std.os.target() is .Windows && !(std.sys.Fs.exists(note) ?? false) { s.trouble = "$note was not found."; return }
+    open(mut s, if std.os.target() is .Windows { note.replace("/", "\\") } else { note })
+}
+
+/// Opens a file or a web page with the program the system has for it.
+fn open(mut s: State, note: str) needs { std.sys.Env, std.sys.Process } {
+    let opener = "xdg-open"
+    if std.os.target() is .Windows {
+        opener = "${trauma.slashes(std.sys.Env.var("SystemRoot") ?? "C:/Windows")}/explorer.exe"
+    }
+    let cmd = std.sys.command(opener)
+    cmd.args = [note.clone()]
     cmd.timeout_ns = 5_000_000_000
-    let .Ok(_) = (try std.sys.Process.run_status(cmd)) else { s.trouble = "xdg-open could not open ${s.cases[i].meeting.note_path}."; return }
+    let .Ok(_) = (try std.sys.Process.run_status(cmd)) else { s.trouble = "$opener could not open $note."; return }
+}
+
+/// Shows the change that the user asked for when it could not be made, to try it again.
+fn open_wish(mut s: State) needs { std.sys.Fs } {
+    s.tweaking = false
+    s.wish = Pad {}
+    let .Case(i) = s.screen else { return }
+    let left = trauma.read_or_empty("${s.cases[i].dir}/tweak.txt")
+    if left.is_empty() || !finished(s.cases[i]) { return }
+    s.wish = Pad.of(left)
+    s.tweaking = true
+}
+
+fn send_tweak(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    let .Case(i) = s.screen else { return }
+    if s.wish.text.trim().is_empty() { s.trouble = "Say what should be different first."; return }
+    if s.settings.summary_model.is_empty() || !s.has(s.settings.summary_model) { s.trouble = "This needs a brain. Choose and download a summary model under Settings."; return }
+    if s.busy_with(s.cases[i].dir) { return }
+    // The engine reads the names from the disk.
+    keep_edits(mut s)
+    std.sys.write_text("${s.cases[i].dir}/tweak.txt", s.wish.text) catch { e => { s.trouble = say_io(e); return } }
+    s.tweaking = false
+    s.marks.clear()
+    queue(mut s, i)
 }
 
 fn find_events(mut s: State) needs { std.sys.Fs, std.sys.Env } {

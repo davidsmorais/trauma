@@ -68,6 +68,11 @@ pub struct Settings {
     pub keep_audio: bool = false
     pub calendar: str = ""
     pub animate: bool = true
+    /// How the user wants summaries to be written, in their own words.
+    pub summary_rules: str = ""
+    pub dictionary: Vec<Known> = []
+    /// Ask GitHub for a new version when the program starts.
+    pub updates: bool = true
 }
 
 pub fn Meeting.local(m: Meeting) -> std.time.DateTime {

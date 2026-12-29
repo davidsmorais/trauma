@@ -1,0 +1,63 @@
+namespace trauma.app
+
+// Scrolling that glides. The toolkit jumps with the wheel and knows no keys for it, but it can move a
+// scrolled page on a spring, as it does past the end of one.
+
+/// The toolkit gives 24 points for a notch of the wheel, about one line. This makes it four.
+const NOTCH: f32 = 4.0
+
+@derive(Copy) enum Glide { By(f32), Pages(f32), Top, Bottom }
+
+/// Wraps something that scrolls, so that the wheel makes it glide. A touchpad already does.
+fn gliding(mut v: ui.View<Msg>, key: str, b: ui.Box, keys: bool, body: |mut ui.View<Msg>| -> ()) {
+    let id = v.scope_id().child("glide").child(key)
+    v.col("glide", ui.Box { h: .Fill }) { mut v => v.scroll(key, b) { mut v => body(mut v) } }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+        match e.kind {
+            .Wheel { dy, precise, .. } => if precise || dy == 0.0 { .Pass } else { .Send(.Glide { id, how: .By(dy * NOTCH) }) }
+            _ => .Pass
+        }
+    }
+    if keys {
+        v.key(.PageDown, ui.Mods {}, .Glide { id, how: .Pages(0.9) })
+        v.key(.PageUp, ui.Mods {}, .Glide { id, how: .Pages(-0.9) })
+        v.key(.Home, ui.Mods {}, .Glide { id, how: .Top })
+        v.key(.End, ui.Mods {}, .Glide { id, how: .Bottom })
+    }
+}
+
+/// Where a glide ends, from where the last one would have.
+fn landing(how: Glide, at: f32, page: f32, most: f32) -> f32 {
+    let to = match how {
+        .By(d) => at + d
+        .Pages(n) => at + n * page
+        .Top => 0.0
+        .Bottom => most
+    }
+    std.num.clamp(to, 0.0, std.num.max(most, 0.0))
+}
+
+fn glide(mut r: ui.app.Runner<Pane, Msg>, id: ui.Id, how: Glide, smooth: bool) needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(.Main) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    if slot.session.scene.scroll_range_of(id) is .Some(range) {
+        let now = slot.session.scene.now_ns
+        let from = slot.session.scene.eph.scroll_at(id, now)
+        let to = landing(how, slot.session.scene.scroll_of(id), range.height, range.most)
+        if to != from.x {
+            // Going there at once makes the entry, unless it is the top, where an entry must exist.
+            if to > 0.0 || !smooth { let _ = slot.session.scene.eph.scroll_by(id, to - from.x, range.most, now) }
+            if smooth && slot.session.scene.motion.pref is .Full {
+                for i in 0..slot.session.scene.eph.scroll.len() {
+                    if slot.session.scene.eph.scroll[i].id == id {
+                        slot.session.scene.eph.scroll[i].y = ui.engine.Sprung.from(.Some(motion.Spring { duration: 0.32, bounce: 0.0 }), from, to, now, 0.25)
+                    }
+                }
+            } else { let _ = slot.session.scene.eph.scroll_by(id, to - slot.session.scene.eph.scroll_at(id, now).x, range.most, now) }
+            slot.session.scene.scroll_moved = true
+        }
+    }
+    r.restore_slot(ix, move slot)
+    r.invalidate(.Main)
+    r.wake_now()
+}

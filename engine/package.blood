@@ -1,12 +1,13 @@
 /// The program that does the slow work: downloads, transcripts and summaries.
 Package {
     name: "trauma_engine"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "trauma.engine.main"
     caps: [.Fs, .Env, .Process, .Stdio, .Clock]
     deps: [Dep { name: "trauma_core" }]
     ffi: Ffi {
         symbols: ["trauma_*"]
         linux: Link { c_sources: ["speech.c"], libs: ["sherpa-onnx-c-api"] }
+        windows: Link { c_sources: ["speech.c", "windows.c"], include_dirs: ["vendor/include"], lib_dirs: ["vendor/lib"], libs: ["sherpa-onnx-c-api", "ole32"] }
     }
 }

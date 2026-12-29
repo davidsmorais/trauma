@@ -32,6 +32,8 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match app/package.blood ($version)"; exit 1
           fi
+          grep -qF "VERSION: str = \"$version\"" core/update.blood || { echo "::error::core/update.blood has another version"; exit 1; }
+          grep -qxF "## $version" CHANGELOG.md || { echo "::error::CHANGELOG.md says nothing about $version"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Install build packages
@@ -71,24 +73,86 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.26
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version 0.0.26 -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate -SkipDoctor `
+            -ExpectedSha256 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+
+      - name: Test
+        run: blood test core app
+
+      - name: Build
+        run: ./build.ps1
+
+      - name: Package
+        run: |
+          $version = [regex]::Match((Get-Content app/package.blood -Raw), 'version: "([\d.]+)"').Groups[1].Value
+          New-Item -ItemType Directory out | Out-Null
+          Compress-Archive dist\* "out\Trauma-$version-windows-x64.zip"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" packaging\windows\trauma.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      # The updater installs with these arguments, so a release that cannot do it must not get out.
+      - name: Try the installer
+        run: |
+          $setup = Get-Item out\*-setup.exe
+          $done = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
+          if (-not $done.WaitForExit(120000) -or $done.ExitCode) { throw "The installer failed: $($done.ExitCode)" }
+          $to = "$env:LOCALAPPDATA\Programs\Trauma"
+          foreach ($file in 'trauma.exe', 'trauma-engine.exe', 'onnxruntime.dll', 'llama\llama-server.exe', 'unins000.exe') {
+              if (-not (Test-Path "$to\$file")) { throw "$file was not installed." }
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows
+          path: out/
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release
           path: out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows
+          path: out
+      - name: Add the Windows checksums
+        run: cd out && sha256sum -- *.zip *.exe >> SHA256SUMS
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          awk -v v="## $GITHUB_REF_NAME" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "::error::no changelog for $GITHUB_REF_NAME"; exit 1; }
           gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Trauma $GITHUB_REF_NAME" --generate-notes
+            --title "Trauma $GITHUB_REF_NAME" --notes-file notes.md
 
   aur:
     needs: release

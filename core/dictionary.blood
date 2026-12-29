@@ -1,0 +1,82 @@
+namespace trauma
+
+/// A word that speech recognition tends to get wrong. `heard` is what it writes instead, with commas
+/// between the variants, or empty.
+@derive(std.Json, std.Eq)
+pub struct Known {
+    pub word: str = ""
+    pub heard: str = ""
+}
+
+/// The text with every mishearing replaced. Only whole words count, and capitals make no difference.
+/// Where two fit, the longer one wins. What was put in is not looked at again.
+pub fn corrected(text: str, words: Vec<Known>) -> str {
+    let wrong: Vec<(str, str)> = []
+    for k in words {
+        let right = k.word.trim()
+        if right.is_empty() { continue }
+        for raw in k.heard.split(",") {
+            let h = raw.trim()
+            if !h.is_empty() { wrong.push((h.clone(), right.clone())) }
+        }
+    }
+    if wrong.is_empty() { return text.clone() }
+    let out = ""
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let best: u64 = 0
+        let pick: u64 = 0
+        if at == 0 || !part_of_word(text.byte(at - 1)) {
+            for i in 0..wrong.len() { if wrong[i].0.len() > best && word_at(text, at, wrong[i].0) { best = wrong[i].0.len(); pick = i } }
+        }
+        if best == 0 { at += 1; continue }
+        out.push(text[kept..at])
+        out.push(wrong[pick].1)
+        at += best
+        kept = at
+    }
+    out.push(text[kept..text.len()])
+    out
+}
+
+/// Whether `word` stands at `at` and ends there too.
+priv fn word_at(text: str, at: u64, word: str) -> bool {
+    let end = at + word.len()
+    if end > text.len() || (end < text.len() && part_of_word(text.byte(end))) { return false }
+    for i in 0..word.len() { if small(text.byte(at + i)) != small(word.byte(i)) { return false } }
+    true
+}
+
+priv fn small(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// The words for the speech model to listen for, one on a line. Its file format gives a meaning to
+/// some signs, and a wrong one ends the program, so only words of letters, digits, `-` and `'` go in.
+pub fn hotwords(words: Vec<Known>) -> str {
+    let out = ""
+    for k in words {
+        let w = k.word.trim()
+        let plain = !w.is_empty()
+        let fresh = true
+        for i in 0..w.len() {
+            let c = w.byte(i)
+            if c == ' ' { fresh = true; continue }
+            if !part_of_word(c) && (fresh || (c != '-' && c != '\'')) { plain = false }
+            fresh = false
+        }
+        if plain { out.push("$w\n") }
+    }
+    out
+}
+
+/// The dictionary as the summary model reads it, or nothing.
+pub fn dictionary_note(words: Vec<Known>) -> str {
+    let list = ""
+    for k in words {
+        let w = k.word.trim()
+        if w.is_empty() || list.len() > 2000 { continue }
+        list.push(if k.heard.trim().is_empty() { "- $w\n" } else { "- $w (often misheard as: ${k.heard.trim()})\n" })
+    }
+    if list.is_empty() { return "" }
+    "\n\nSpell these names and words exactly like this. Speech recognition often gets them wrong:\n${list.trim()}"
+}

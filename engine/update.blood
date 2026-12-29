@@ -1,0 +1,43 @@
+namespace trauma.engine
+
+/// `check` asks GitHub for the newest release. `get` fetches the one that `check` found: the installer
+/// on Windows, and on Linux the AppImage, which then takes the place of the running one.
+fn update(home: trauma.Home, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let dir = home.update().clone()
+    std.sys.Fs.make_dir_all(dir)?
+    let found = "$dir/latest.json"
+    if what == "check" {
+        report(dir, "Checking", 0)
+        let cmd = tied(trauma.system_tool("curl"), ["-fsSL", "--proto", "=https", "--max-time", "20", "-H", "Accept: application/vnd.github+json", trauma.LATEST.clone()])
+        let out = std.sys.Process.run_status(cmd)?
+        if !(out.status is .Code(0)) { fail Trouble { text: "GitHub did not answer. ${out.stderr.trim()}" } }
+        let .Ok(r) = (try std.json.decode<trauma.Release>(out.stdout)) else { fail Trouble { text: "GitHub gave an unreadable answer." } }
+        trauma.store(found, trauma.offer(r, trauma.VERSION, std.os.target() is .Windows))?
+        // What an earlier update left behind. An installer that is still busy keeps its file.
+        for f in std.sys.Fs.list(dir)? { if f.name.ends_with("-setup.exe") { let _ = try std.sys.Fs.remove("$dir/${f.name}") } }
+        return report(dir, "Done", 100)
+    }
+    let .Some(u) = trauma.load<trauma.Update>(found) else { fail Trouble { text: "Look for a new version first." } }
+    if what != "get" || u.url.is_empty() { fail Trouble { text: "There is nothing to install." } }
+    let image = std.sys.Env.var("APPIMAGE") ?? ""
+    let windows = std.os.target() is .Windows
+    if !windows && image.is_empty() { fail Trouble { text: "Only the AppImage can replace itself." } }
+    // Next to the AppImage, so that the swap is a rename.
+    let target = if windows { "$dir/${u.file}" } else { image }
+    let part = "$target.part"
+    report(dir, "Downloading", 0)
+    let (whole, why) = fetch(dir, u.url, part, u.bytes)?
+    report(dir, "Checking", 98)
+    if u.sha256.len() != 64 || !checksum(part)?.starts_with(u.sha256) {
+        if !whole { fail Trouble { text: "The download stopped early. Try again to continue it. $why" } }
+        std.sys.Fs.remove(part)?
+        fail Trouble { text: "The new version did not match its checksum, so it was thrown away. Try again." }
+    }
+    if !windows {
+        let chmod = std.sys.command("chmod")
+        chmod.args = ["755", part.clone()]
+        if !(std.sys.Process.run_status(chmod)?.status is .Code(0)) { fail Trouble { text: "The new version could not be made executable." } }
+    }
+    std.sys.Fs.rename(part, target)?
+    report(dir, "Done", 100)
+}

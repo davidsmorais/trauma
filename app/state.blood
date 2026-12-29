@@ -1,10 +1,16 @@
 namespace trauma.app
 
+/// The windows. While a meeting is recorded, the widget takes the place of the main one.
+@derive(Copy, Eq) enum Pane { Main, Widget }
+
 enum Msg {
     Tick
     Go(Screen)
     Record
+    Pause
     Stop
+    /// The widget was dragged this far.
+    Drag { dx: f32, dy: f32 }
     Title(str)
     Attendees(str)
     Name { label: str, name: str }
@@ -28,6 +34,22 @@ enum Msg {
     Animate
     SaveSettings
     Forget(str)
+    /// Scrolls something.
+    Glide { id: ui.Id, how: Glide }
+    Pad { which: Which, act: PadDo }
+    Mark(MarkDo)
+    /// Opens or closes the question what is wrong with the summary, and sends the answer.
+    Tweak
+    SendTweak
+    AddWord
+    Word { k: u64, word: str }
+    Heard { k: u64, heard: str }
+    DropWord(u64)
+    Updates
+    CheckNow
+    Renew
+    WhatsNew
+    Later
 }
 
 @derive(Copy, Eq) enum Screen { Theatre, Case(u64), Settings }
@@ -43,14 +65,17 @@ struct Case {
 
 struct Recording {
     dir: str
+    /// When this stretch of sound began, and how many nanoseconds the ones before it took.
     since: u64
+    before: u64 = 0
+    paused: bool = false
     seconds: u64 = 0
     mic: Vec<f32> = []
     system: Vec<f32> = []
     /// Whether each track has had any sound yet.
     mic_alive: bool = false
     system_alive: bool = false
-    /// Process ids of the two recorders.
+    /// Process ids of the two recorders. None while paused.
     kids: Vec<u32> = []
 }
 
@@ -76,10 +101,34 @@ struct State {
     /// The picture being shown, and turns of the clock since the start.
     frame: u64 = 0
     turns: u64 = 0
-    ticking: bool = false
+    /// Where the widget goes, and whether the user put it there.
+    spot: Option<ui.app.Point> = .None
+    dragged: bool = false
+    /// The widget could not be opened, so the main window does its work.
+    no_widget: bool = false
     dirty: bool = false
     asking: bool = false
     events: Vec<trauma.Event> = []
+    /// The two text areas, and whether the second is open.
+    rules: Pad = Pad {}
+    wish: Pad = Pad {}
+    tweaking: bool = false
+    /// None or one: the words marked in the transcript.
+    marks: Vec<Mark> = []
+    /// Left for the main loop, which has the window.
+    glide: Option<(ui.Id, Glide)> = .None
+    focus: Option<ui.Id> = .None
+    copied: Option<str> = .None
+    pasting: Option<Which> = .None
+    /// New versions: what is going on, whether the user asked, and what was found.
+    renewing: Renewing = .Nothing
+    updating: Vec<Work> = []
+    update_status: trauma.Status = trauma.Status {}
+    asked: bool = false
+    found: trauma.Update = trauma.Update {}
+    later: bool = false
+    /// The installer is waiting for this program to end.
+    leaving: bool = false
     news: str = ""
     trouble: str = ""
 }
@@ -89,6 +138,18 @@ fn State.has(s: State, id: str) -> bool { s.installed.contains(id) }
 fn State.ready(s: State) -> bool {
     for id in trauma.needed(s.settings) { if !s.has(id) { return false } }
     true
+}
+
+fn State.shrunk(s: State) -> bool { s.recording.len() > 0 && !s.no_widget }
+
+/// Whether anything changes without the user doing something.
+fn State.alive(s: State) -> bool { s.settings.animate || s.recording.len() > 0 || s.work.len() > 0 || s.fetching.len() > 0 || s.renewing is .Looking | .Fetching }
+
+/// What the user should know about this recording before it is too late.
+fn State.warning(s: State) -> str {
+    if !s.trouble.is_empty() { return s.trouble.clone() }
+    for r in s.recording { if r.seconds >= 15 && !r.mic_alive { return NO_PULSE.clone() } }
+    ""
 }
 
 /// Still in the queue or being worked on.

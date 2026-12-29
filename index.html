@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trauma: meetings leave marks, we keep the records</title>
-<meta name="description" content="A meeting recorder for Linux that runs on your own computer. It works out who said what and saves it as Markdown. Written in Blood.">
+<meta name="description" content="A meeting recorder for Linux and Windows 11 that runs on your own computer. It works out who said what and saves it as Markdown. Written in Blood.">
 <meta name="theme-color" content="#0b0708">
 <meta property="og:title" content="Trauma">
-<meta property="og:description" content="Meetings leave marks. We keep the records. A local meeting recorder for Linux, written in Blood.">
+<meta property="og:description" content="Meetings leave marks. We keep the records. A local meeting recorder for Linux and Windows 11, written in Blood.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://raw.githubusercontent.com/davidsmorais/trauma/main/assets/logo.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -36,9 +36,9 @@
   <div class="hero-text">
     <p class="tagline">Meetings leave marks. We keep the records.</p>
     <div>
-      <p>Trauma records your meetings on Linux, works out who said what and saves it all as Markdown. It runs on your computer and is written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
+      <p>Trauma records your meetings on Linux and Windows 11, works out who said what and saves it all as Markdown. It runs on your computer and is written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
       <div class="actions">
-        <a class="button" href="#install">Build it on Linux</a>
+        <a class="button" href="#install">Build it yourself</a>
         <a class="button second" href="#theatre">Watch an operation</a>
       </div>
     </div>
@@ -109,7 +109,7 @@
   <img src="assets/readme/recording.png" width="1080" height="760" loading="lazy" alt="The recording screen, with one waveform for your microphone and one for the computer's sound">
   <div>
     <h2>It never leaves your computer</h2>
-    <p>Recording, transcripts and summaries all happen on your computer. Trauma only uses the network to download its models.</p>
+    <p>Recording, transcripts and summaries all happen on your computer. Trauma only uses the network to download its models and to ask GitHub for a new version, which you can turn off.</p>
     <p>You and everyone else are recorded on separate tracks. The sound is kept until it has been transcribed, unless you ask to keep it.</p>
     <p>The note lands in a folder you choose, as plain Markdown. If you edit it by hand, Trauma will not overwrite it.</p>
   </div>
@@ -164,19 +164,20 @@
   <h2>Scrub in</h2>
   <div class="ways">
     <div>
-      <p>There is no ready-made download yet, so you build it first.</p>
+      <p>Download the <a href="https://github.com/davidsmorais/trauma/releases/latest">latest release</a>: the <code>setup.exe</code> for Windows 11 or the <code>AppImage</code> for Linux. Or build it yourself:</p>
       <pre><code id="cmd">git clone https://github.com/davidsmorais/trauma.git
 cd trauma
 ./build.sh
 ./install.sh</code></pre>
       <button class="button" type="button" data-copy="cmd">Copy the commands</button>
-      <p class="small">The build fetches the speech and summary engines and asks for sudo once. Installing goes into your home folder.</p>
+      <p class="small">On Windows 11, run <code>./build.ps1</code> and <code>./install.ps1</code> in PowerShell 7 instead. See <a href="https://github.com/davidsmorais/trauma#windows-11">what Windows needs</a>.</p>
+      <p class="small">The build fetches the speech and summary engines. On Linux it asks for sudo once. Installing goes into your home folder.</p>
     </div>
     <div>
       <h3>What you need</h3>
-      <p>Blood 0.0.26, Clang 19 or newer, <code>unzip</code> and the libraries <a href="https://github.com/davidsmorais/trauma#install">listed for Garuda and Pop!_OS</a>. Also x86-64, glibc 2.38 or newer, a Vulkan driver, and PipeWire with <code>pipewire-pulse</code> or PulseAudio.</p>
+      <p>On Linux: Blood 0.0.26, Clang 19 or newer, <code>unzip</code> and the libraries <a href="https://github.com/davidsmorais/trauma#install">listed for Garuda and Pop!_OS</a>. Also x86-64, glibc 2.38 or newer, a Vulkan driver, and PipeWire with <code>pipewire-pulse</code> or PulseAudio.</p>
       <h3>How stable is the patient?</h3>
-      <p>This is an early version. Recording, transcripts and speaker names have been tested on a virtual sound card, not yet in real calls. Summaries have not been tested with the real models.</p>
+      <p>This is an early version. Recording, transcripts and speaker names have been tested on a virtual sound card and with computer voices, not yet in real calls. Of the summary models, only the small one has been tried, and it got a day wrong.</p>
     </div>
   </div>
 </section>
