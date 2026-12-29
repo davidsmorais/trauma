@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trauma: meetings leave marks, we keep the records</title>
+<meta name="description" content="A meeting recorder for Linux that runs on your own computer. It works out who said what and saves it as Markdown. Written in Blood.">
+<meta name="theme-color" content="#0b0708">
+<meta property="og:title" content="Trauma">
+<meta property="og:description" content="Meetings leave marks. We keep the records. A local meeting recorder for Linux, written in Blood.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://raw.githubusercontent.com/davidsmorais/trauma/main/assets/logo.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="site/icon.png">
+<link rel="preload" href="site/fonts/OpenMonoKinky-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site/style.css">
+<script src="site/blood.js" defer></script>
+<script src="site/page.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<canvas class="gore" aria-hidden="true"></canvas>
+<header class="bar">
+  <nav aria-label="Page">
+    <a href="#theatre">Try it</a>
+    <a href="#witnesses">Witnesses</a>
+    <a href="#organs">Donor organs</a>
+    <a href="https://github.com/davidsmorais/trauma">GitHub</a>
+    <a class="go" href="#install">Install</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <h1><img src="assets/logo.png" width="1288" height="504" alt="Trauma"></h1>
+  <div class="hero-text">
+    <p class="tagline">Meetings leave marks. We keep the records.</p>
+    <div>
+      <p>Trauma records your meetings on Linux, works out who said what and saves it all as Markdown. It runs on your computer and is written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
+      <div class="actions">
+        <a class="button" href="#install">Build it on Linux</a>
+        <a class="button second" href="#theatre">Watch an operation</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<figure class="window">
+  <picture><source srcset="site/theatre-still.webp" media="(prefers-reduced-motion: reduce)"><img src="assets/readme/theatre.gif" width="900" height="633" alt="Trauma's main window: a button to start recording above a beating, dithered heart, with blood dripping from the top edge"></picture>
+</figure>
+
+<section class="theatre" id="theatre">
+  <div class="intro">
+    <h2>Operate on a sample meeting</h2>
+    <p>The people are invented and your microphone stays off. The buttons and the bad jokes come from the app.</p>
+  </div>
+  <div class="table" id="op" data-step="note">
+    <div class="step" data-for="idle">
+      <h3>Ready to operate</h3>
+      <canvas class="heart" aria-hidden="true"></canvas>
+      <button class="button" type="button" id="open">Open a vein</button>
+    </div>
+    <div class="step" data-for="bleed">
+      <h3>Bleeding out: <span id="clock">00:00</span></h3>
+      <p class="quip">First cut. You'll feel a slight sting.</p>
+      <p class="track">You (microphone)</p>
+      <canvas class="level" id="you" aria-hidden="true"></canvas>
+      <p class="track">Them (computer sound)</p>
+      <canvas class="level" id="them" aria-hidden="true"></canvas>
+      <button class="button" type="button" id="stop">Stop the bleeding</button>
+    </div>
+    <div class="step" data-for="work">
+      <h3 id="stage" aria-live="polite">Checking for signs of life</h3>
+      <canvas class="tube" aria-hidden="true"></canvas>
+    </div>
+    <div class="step" data-for="note">
+      <div class="who">
+        <h3>Who are the witnesses?</h3>
+        <fieldset data-label="Speaker 1"><legend>Speaker 1 wants to ship on Friday</legend>
+          <button type="button">Grace Okoro</button><button type="button">Theo Lind</button></fieldset>
+        <fieldset data-label="Speaker 2"><legend>Speaker 2 wants to wait a week</legend>
+          <button type="button">Grace Okoro</button><button type="button">Theo Lind</button></fieldset>
+        <p class="small">With a summary model installed, a summary goes above the transcript.</p>
+        <button class="button second" type="button" id="again">Operate again</button>
+      </div>
+      <pre tabindex="0" aria-label="The Markdown note"><code id="note"># Export release
+
+- **Date:** 2026-12-28 22:23
+- **Length:** 00:28
+- **Speakers:** Speaker 1, Speaker 2, Sam
+- **Invited:** Sam, Grace Okoro, Theo Lind
+
+## Transcript
+
+**Speaker 1** (00:00): Good morning everyone. The question today is whether we ship the new export on Friday.
+
+**Speaker 2** (00:05): I would rather wait a week, the import tests still fail on large files, and nobody has looked at the logs.
+
+**Speaker 1** (00:14): Fair enough. Then let us move it to the following Friday and fix the tests first.
+
+**Speaker 2** (00:19): works for me. I can go through the logs tomorrow and share what I find.
+
+**Sam** (00:25): I will write the release notes and tell the support team about the new date.</code></pre>
+    </div>
+  </div>
+</section>
+
+<section class="local">
+  <img src="assets/readme/recording.png" width="1080" height="760" loading="lazy" alt="The recording screen, with one waveform for your microphone and one for the computer's sound">
+  <div>
+    <h2>It never leaves your computer</h2>
+    <p>Recording, transcripts and summaries all happen on your computer. Trauma only uses the network to download its models.</p>
+    <p>You and everyone else are recorded on separate tracks. The sound is kept until it has been transcribed, unless you ask to keep it.</p>
+    <p>The note lands in a folder you choose, as plain Markdown. If you edit it by hand, Trauma will not overwrite it.</p>
+  </div>
+</section>
+
+<section class="witnesses" id="witnesses">
+  <h2>It knows who to blame</h2>
+  <div class="pair">
+    <figure><img src="assets/readme/speakers.png" width="1080" height="760" loading="lazy" alt="The speaker list, with buttons to pick a name from the people invited"><figcaption>Voices are split into speakers. Name them by hand, or pick from the people invited, typed in or read from an .ics file.</figcaption></figure>
+    <figure><img src="assets/readme/transcript.png" width="1080" height="760" loading="lazy" alt="A transcript with a name and time above every paragraph"><figcaption>Every line gets a name and a time. Trauma can remember a voice for next time, if its owner agrees.</figcaption></figure>
+  </div>
+  <p>Check the names before you share a note. Two similar voices can end up as one person, and one person can be split in two.</p>
+</section>
+
+<section class="verdict">
+  <canvas class="stain" aria-hidden="true"></canvas>
+  <div>
+    <h2>How bad was it?</h2>
+    <p>Every meeting leaves a stain and gets a verdict, based on how long you were in there.</p>
+    <label for="mins">Your last meeting took <output id="mins-out" for="mins">47 minutes</output></label>
+    <input type="range" id="mins" min="1" max="150" value="47">
+    <p class="ruling" aria-live="polite"><strong id="ruling">Major surgery</strong><span id="bedside">This could have been an email. It's evidence now.</span></p>
+  </div>
+</section>
+
+<section class="organs" id="organs">
+  <div>
+    <h2>Donor organs</h2>
+    <p>The models that do the work. One button harvests everything you need, about 3 GB, and most of that is the summary model.</p>
+    <table>
+      <thead><tr><th scope="col">Model</th><th scope="col">What it does</th><th scope="col">Size</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Parakeet v3</th><td>Speech to text in English, Portuguese and 23 other European languages. Fast on a CPU.</td><td>488 MB</td></tr>
+        <tr><th scope="row">Whisper large v3 turbo</th><td>A slower alternative, for when Parakeet struggles with an accent.</td><td>564 MB</td></tr>
+        <tr><th scope="row">Speaker separation</th><td>Finds who speaks when.</td><td>7 MB</td></tr>
+        <tr><th scope="row">Voice recognition</th><td>Tells voices apart and recognises saved ones.</td><td>40 MB</td></tr>
+        <tr><th scope="row">Speech detection</th><td>Skips the silence on your microphone.</td><td>1 MB</td></tr>
+        <tr><th scope="row">Qwen3 4B</th><td>Better summaries. Needs about 5 GB of free memory.</td><td>2.5 GB</td></tr>
+        <tr><th scope="row">Qwen3 1.7B</th><td>Quicker, rougher summaries. Needs about 3 GB.</td><td>1.8 GB</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <img src="assets/readme/models.png" width="1080" height="760" loading="lazy" alt="The settings screen, with the models to download listed as donor organs">
+</section>
+
+<section class="consent">
+  <h2>Ask before you cut</h2>
+  <p>Recording people without telling them is illegal in many places, so ask first. Ask again before you use Remember voice, because it saves a voiceprint.</p>
+</section>
+
+<section class="install" id="install">
+  <h2>Scrub in</h2>
+  <div class="ways">
+    <div>
+      <p>There is no ready-made download yet, so you build it first.</p>
+      <pre><code id="cmd">git clone https://github.com/davidsmorais/trauma.git
+cd trauma
+./build.sh
+./install.sh</code></pre>
+      <button class="button" type="button" data-copy="cmd">Copy the commands</button>
+      <p class="small">The build fetches the speech and summary engines and asks for sudo once. Installing goes into your home folder.</p>
+    </div>
+    <div>
+      <h3>What you need</h3>
+      <p>Blood 0.0.26, Clang 19 or newer, <code>unzip</code> and the libraries <a href="https://github.com/davidsmorais/trauma#install">listed for Garuda and Pop!_OS</a>. Also x86-64, glibc 2.38 or newer, a Vulkan driver, and PipeWire with <code>pipewire-pulse</code> or PulseAudio.</p>
+      <h3>How stable is the patient?</h3>
+      <p>This is an early version. Recording, transcripts and speaker names have been tested on a virtual sound card, not yet in real calls. Summaries have not been tested with the real models.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <canvas class="word" data-word="TRAUMA" role="img" aria-label="Trauma, in dripping letters"></canvas>
+  <p class="links"><a href="https://github.com/davidsmorais/trauma">Source</a> <a href="https://github.com/davidsmorais/trauma/issues">Report a bug</a> <a href="https://github.com/davidsmorais/trauma#made-with">Made with</a> <a href="https://davidsmorais.github.io/vein/">Vein, for your files</a></p>
+  <p class="small">Set in <a href="https://openmono.com">OpenMono and OpenMono Kinky</a>, under the <a href="site/fonts/OFL.txt">SIL Open Font License</a>. The people and meetings in the pictures are invented.</p>
+</footer>
+</body>
+</html>
