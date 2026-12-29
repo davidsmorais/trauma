@@ -51,6 +51,8 @@ nav .go:hover { background: var(--dried); color: var(--bone); }
 .tagline { font: italic 400 clamp(26px, 3vw, 44px)/1.2 Kinky, monospace; letter-spacing: -0.03em; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
 
+.film { padding: 110px var(--edge) 0; }
+.film video { display: block; width: 100%; max-width: 1288px; height: auto; aspect-ratio: 16 / 9; margin: 0 auto; }
 .window { padding: 110px var(--edge) 0; }
 .window img { width: 100%; max-width: 1288px; margin: 0 auto; image-rendering: auto; }
 
@@ -131,7 +133,7 @@ footer p a:hover { color: var(--fresh); }
   .hero-text, .local, .pair, .verdict, .organs, .consent, .ways, [data-step="note"] [data-for="note"] { grid-template-columns: minmax(0, 1fr); }
   .theatre, .local, .witnesses, .organs, .install { padding-top: 120px; }
   .verdict, .consent { margin-top: 110px; padding-block: 64px; }
-  .window { padding-top: 72px; }
+  .film, .window { padding-top: 72px; }
   footer { padding-top: 100px; }
 }
 @media (max-width: 640px) {
