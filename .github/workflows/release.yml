@@ -1,0 +1,144 @@
+name: Release
+
+# A tag such as 0.1.0 builds, publishes a GitHub release and updates trauma-bin on the AUR.
+# Running it by hand only builds, to check a branch before tagging it.
+# Never add triggers that a fork can reach: the last job holds the AUR SSH key.
+on:
+  push:
+    tags: ['[0-9]*.[0-9]*.[0-9]*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Ubuntu 24.04 has glibc 2.39; the engines need 2.38 or newer.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Work out the version
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' app/package.blood)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad version in app/package.blood"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match app/package.blood ($version)"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 unzip bzip2 libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libffi-dev
+
+      - name: Install Blood 0.0.26
+        run: |
+          file=blood-0.0.26-linux-x86_64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$file" "https://github.com/anomalyco/blood/releases/download/v0.0.26/$file"
+          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  $RUNNER_TEMP/$file" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/blood"
+          bin=$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -1)
+          [ -n "$bin" ] || { echo "::error::no blood binary in $file"; exit 1; }
+          dirname "$bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: blood test core app
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Package
+        run: |
+          packaging/appimage.sh "$VERSION"
+          mkdir out
+          mv "Trauma-$VERSION-x86_64.AppImage" out/
+          git archive --format=tar.gz --prefix="trauma-$VERSION/" -o "out/trauma-$VERSION-source.tar.gz" HEAD
+          (cd out && sha256sum -- * > SHA256SUMS)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: out/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: out
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Trauma $GITHUB_REF_NAME" --generate-notes
+
+  aur:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # makepkg needs Arch's tooling and refuses to run as root.
+    container: archlinux:base-devel
+    env:
+      # Published at https://archlinux.org (AUR SSH host key fingerprint).
+      AUR_HOST_FINGERPRINT: SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4
+    steps:
+      - name: Install tools
+        run: pacman -Syu --noconfirm --needed git openssh
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: packaging/arch
+          persist-credentials: false
+
+      - name: Build the package
+        working-directory: packaging/arch
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Trauma-$GITHUB_REF_NAME-x86_64.AppImage"
+          sum=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
+          sed -i "s/^pkgver=.*/pkgver=$GITHUB_REF_NAME/; s/^sha256sums=.*/sha256sums=('$sum')/" PKGBUILD
+          useradd -m builder
+          chown -R builder:builder .
+          runuser -u builder -- bash -c 'makepkg --nodeps --noconfirm && makepkg --printsrcinfo > .SRCINFO'
+          tar --zstd -tf ./*.pkg.tar.zst | grep -x 'opt/trauma/trauma'
+
+      - name: Push to the AUR
+        working-directory: packaging/arch
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$AUR_SSH_PRIVATE_KEY" ] || { echo "::error::AUR_SSH_PRIVATE_KEY secret is not set. Add it, then re-run this job."; exit 1; }
+          install -dm700 ~/.ssh
+          ssh-keyscan -t ed25519 aur.archlinux.org > ~/.ssh/known_hosts 2>/dev/null
+          ssh-keygen -lf ~/.ssh/known_hosts | grep -qF "$AUR_HOST_FINGERPRINT" \
+            || { echo "::error::AUR host key fingerprint mismatch"; exit 1; }
+          (umask 077; printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur)
+          # A job container's HOME is not the one ssh reads from, so name both files.
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+          git clone ssh://aur@aur.archlinux.org/trauma-bin.git "$RUNNER_TEMP/aur"
+          cp PKGBUILD .SRCINFO "$RUNNER_TEMP/aur/"
+          cd "$RUNNER_TEMP/aur"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then echo "AUR package already up to date."; exit 0; fi
+          git -c user.name='Trauma release bot' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update to $GITHUB_REF_NAME"
+          git push origin HEAD:master

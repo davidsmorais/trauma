@@ -1,0 +1,35 @@
+# Maintainer: davidsmorais <https://github.com/davidsmorais>
+# pkgver and sha256sums are filled in by .github/workflows/release.yml.
+pkgname=trauma-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Records, transcribes and summarises meetings on this computer'
+arch=('x86_64')
+url='https://github.com/davidsmorais/trauma'
+license=('LicenseRef-unknown')
+depends=('glibc>=2.38' 'gcc-libs' 'wayland' 'libxkbcommon' 'libxcb' 'harfbuzz' 'fontconfig'
+         'freetype2' 'vulkan-icd-loader' 'libpulse' 'util-linux' 'coreutils' 'curl' 'tar' 'bzip2'
+         'xdg-utils')
+optdepends=('vulkan-driver: faster summaries')
+# The AUR's "trauma" is an unrelated game that would use the same command name.
+conflicts=('trauma')
+options=('!strip' '!debug')
+_appimage="Trauma-$pkgver-x86_64.AppImage"
+source=("$url/releases/download/$pkgver/$_appimage")
+noextract=("$_appimage")
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+prepare() {
+    chmod +x "$_appimage"
+    ./"$_appimage" --appimage-extract >/dev/null
+}
+
+package() {
+    install -dm755 "$pkgdir/opt/trauma" "$pkgdir/usr/bin"
+    cp -a squashfs-root/usr/bin/. "$pkgdir/opt/trauma/"
+    chmod -R u=rwX,go=rX "$pkgdir/opt/trauma"
+    ln -s /opt/trauma/trauma "$pkgdir/usr/bin/trauma"
+    install -Dm644 squashfs-root/trauma.desktop "$pkgdir/usr/share/applications/trauma.desktop"
+    install -Dm644 squashfs-root/trauma.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/trauma.png"
+    install -Dm644 squashfs-root/usr/bin/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

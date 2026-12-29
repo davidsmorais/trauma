@@ -27,7 +27,9 @@ The people and meetings in the pictures are invented.
 
 ## Install
 
-There is no ready-made download yet, so build it first. That takes [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang 19 or newer, `unzip`, and the development packages of the libraries below.
+Download the AppImage from the [latest release](https://github.com/davidsmorais/trauma/releases/latest), make it executable and run it. It uses your system's libraries, listed under **Needs** below.
+
+To build it yourself instead, you need [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang 19 or newer, `unzip`, and the development packages of the libraries below.
 
 ```sh
 ./build.sh     # fetches the engines and builds into dist/; asks for sudo once
