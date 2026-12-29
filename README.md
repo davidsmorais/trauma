@@ -4,6 +4,8 @@
 
 <p align="center"><em>Meetings leave marks. We keep the records.</em></p>
 
+<p align="center"><a href="http://trauma.bloodpkgs.org/">trauma.bloodpkgs.org</a></p>
+
 A meeting recorder for Linux and Windows 11, written in [Blood](https://github.com/anomalyco/blood). It records your microphone and your computer's sound, works out who said what, writes a summary, and saves everything as Markdown in a folder you choose.
 
 It all runs on your computer. The network is only used to download models and to ask GitHub whether there is a new version, which you can turn off.
