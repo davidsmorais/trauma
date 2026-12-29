@@ -80,6 +80,7 @@ fn act(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Env, std.sys.Pro
             // From scratch, so an unfinished change is off the table.
             let _ = try std.sys.Fs.remove("${s.cases[i].dir}/tweak.txt")
             s.tweaking = false
+            s.marks.clear()
             queue(mut s, i)
         }
         .AskDelete => s.asking = true
@@ -396,7 +397,7 @@ fn tick(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
             s.cases[i].transcript = trauma.load<trauma.Transcript>("$dir/transcript.json") ?? trauma.Transcript {}
             s.cases[i].summary = trauma.read_or_empty("$dir/summary.md")
             if finished(s.cases[i]) && write_case(mut s, i) { s.news = SAVED }
-            if s.screen is .Case(k) && k == i { open_wish(mut s) }
+            if s.screen is .Case(k) && k == i { s.marks.clear(); open_wish(mut s) }
         }
     }
     if done { s.work.clear() }
